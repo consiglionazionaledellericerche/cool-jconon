@@ -57,6 +57,11 @@ public class UserController {
      */
     @Value("${frontend.urls:}")
     private String frontendUrls;
+    /** Pagina esterna (ACE) per l'assegnazione dei ruoli, come la voce "Assegnazione ruoli" del legacy. */
+    @Value("${page.external.role.manager:}")
+    private String urlRoleManager;
+    @Autowired
+    private it.cnr.si.cool.jconon.repository.CommonRepository commonRepository;
 
     private static final String RESET_PASSWORD_TEMPLATE = "/pages/security/frontend/account.reset_password.html";
 
@@ -348,6 +353,29 @@ public class UserController {
         return cookie;
     }
 
+
+    /**
+     * Voce di menu "Assegnazione ruoli" (label.manage.role.url del legacy): l'indirizzo della pagina esterna di
+     * gestione dei ruoli, solo per chi ha il ruolo ACE GESTORE#SEL (come CommonRest per il frontend legacy).
+     * Senza ruolo o senza indirizzo configurato: url assente.
+     */
+    @GetMapping("/role-manager")
+    public ResponseEntity<Map<String, Object>> roleManager(HttpServletRequest req) {
+        final CMISUser user = cmisService.getCMISUserFromSession(req);
+        final Map<String, Object> result = new HashMap<>();
+        if (user == null || user.isGuest() || urlRoleManager == null || urlRoleManager.trim().isEmpty()) {
+            return ResponseEntity.ok(result);
+        }
+        try {
+            final Map<String, ?> managers = commonRepository.getManagersCall(user.getId(), user, cmisService.getCurrentBindingSession(req));
+            if (managers != null && managers.containsKey(it.cnr.si.cool.jconon.repository.CommonRepository.GESTORE_SEL)) {
+                result.put("url", urlRoleManager.trim());
+            }
+        } catch (Exception e) {
+            LOGGER.warn("Cannot read the managers roles of user {}", user.getId(), e);
+        }
+        return ResponseEntity.ok(result);
+    }
 
     /**
      * Autocompletamento di utenti o gruppi (commissione, responsabili, HelpDesk, permessi), come il widget legacy
