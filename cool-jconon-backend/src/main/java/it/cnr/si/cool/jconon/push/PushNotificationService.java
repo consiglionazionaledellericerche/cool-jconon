@@ -30,9 +30,9 @@ import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
 
 import java.nio.charset.StandardCharsets;
-import java.text.SimpleDateFormat;
 import java.time.LocalDate;
 import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
 import java.time.temporal.ChronoUnit;
 import java.util.*;
 import java.util.stream.Collectors;
@@ -53,6 +53,14 @@ public class PushNotificationService {
     public static final String TOPIC_COMMUNICATIONS = "communications";
     public static final List<String> TOPICS = Collections.unmodifiableList(
             Arrays.asList(TOPIC_CALLS, TOPIC_DEADLINES, TOPIC_CONVOCATIONS, TOPIC_COMMUNICATIONS));
+
+    /**
+     * Le date nelle notifiche sono sempre in ora italiana, indipendentemente dal fuso orario del server
+     * (in container la JVM è tipicamente in UTC e le scadenze risultavano sfasate di un'ora, es. 22:59 invece di 23:59).
+     */
+    private static final ZoneId ZONE = ZoneId.of("Europe/Rome");
+    private static final DateTimeFormatter DATE_TIME = DateTimeFormatter.ofPattern("dd/MM/yyyy 'alle' HH:mm", Locale.ITALIAN).withZone(ZONE);
+    private static final DateTimeFormatter TIME = DateTimeFormatter.ofPattern("HH:mm", Locale.ITALIAN).withZone(ZONE);
 
     private static final int TTL_SECONDS = 24 * 60 * 60;
     private static final int MAX_BODY = 160;
@@ -206,8 +214,8 @@ public class PushNotificationService {
         if (scadenza == null) {
             return;
         }
-        final long days = ChronoUnit.DAYS.between(LocalDate.now(), scadenza.toInstant().atZone(ZoneId.systemDefault()).toLocalDate());
-        final String when = days <= 0 ? "oggi alle " + new SimpleDateFormat("HH:mm").format(scadenza.getTime()) :
+        final long days = ChronoUnit.DAYS.between(LocalDate.now(ZONE), scadenza.toInstant().atZone(ZONE).toLocalDate());
+        final String when = days <= 0 ? "oggi alle " + TIME.format(scadenza.toInstant()) :
                 (days == 1 ? "domani, " : "tra " + days + " giorni, ") + format(scadenza);
         notifyUser(userId, TOPIC_DEADLINES, "Domanda in bozza — bando " + codiceBando,
                 "Il termine per inviare la domanda scade " + when + ". Ricordati di completarla e inviarla.",
@@ -318,7 +326,7 @@ public class PushNotificationService {
     }
 
     private static String format(Calendar calendar) {
-        return new SimpleDateFormat("dd/MM/yyyy 'alle' HH:mm", Locale.ITALIAN).format(calendar.getTime());
+        return DATE_TIME.format(calendar.toInstant());
     }
 
     private static String plain(String html) {
