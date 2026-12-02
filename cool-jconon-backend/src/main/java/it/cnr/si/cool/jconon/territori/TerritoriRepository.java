@@ -94,7 +94,7 @@ public class TerritoriRepository {
             final Map<String, Object> properties = new HashMap<>();
             properties.put(PropertyIds.OBJECT_TYPE_ID, BaseTypeId.CMIS_DOCUMENT.value());
             properties.put(PropertyIds.NAME, FILE);
-            session.createDocument(properties, new ObjectIdImpl(folder.getId()), stream, VersioningState.NONE);
+            session.createDocument(properties, new ObjectIdImpl(folder.getId()), stream, VersioningState.MAJOR);
         }
     }
 
