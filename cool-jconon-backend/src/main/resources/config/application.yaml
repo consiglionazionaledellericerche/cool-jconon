@@ -58,6 +58,8 @@ siper:
     url: ${siper.url}/json/userinfo
   sedi:
     url: ${siper.url}/json/sedi
+    # origine dell'elenco delle sedi: ace (entità organizzative di ACE, se configurato) oppure siper
+    source: ace
   username: admin
   password: admin
   cache:

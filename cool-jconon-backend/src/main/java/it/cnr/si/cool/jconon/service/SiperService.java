@@ -66,6 +66,10 @@ import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.util.function.Function;
 import java.util.stream.Collectors;
+import java.time.LocalDate;
+import it.cnr.si.service.AceService;
+import it.cnr.si.service.dto.anagrafica.letture.IndirizzoWebDto;
+import it.cnr.si.service.dto.anagrafica.simpleweb.SimpleEntitaOrganizzativaWebDto;
 
 @Service
 @ConditionalOnProperty("siper.url")
@@ -91,6 +95,14 @@ public class SiperService implements InitializingBean {
 	private Integer siperSediTimeToLiveSeconds;
 
     public static final String SIPER_MAP_NAME = "sedi-siper";
+	/** Elementi richiesti ad ACE in una sola ricerca: tutte le entità organizzative valide. */
+	private static final int ACE_MAX_RESULTS = 20000;
+
+	@Autowired(required = false)
+	private Optional<AceService> optAceService;
+	/** Origine dell'elenco delle sedi: ace (predefinito, se ACE è configurato) o siper. */
+	@Value("${siper.sedi.source:ace}")
+	private String sediSource;
 
     @Autowired
     private HazelcastInstance hazelcastInstance;
@@ -207,6 +219,74 @@ public class SiperService implements InitializingBean {
 
 	}
 
+	private boolean useAce() {
+		return !"siper".equalsIgnoreCase(Optional.ofNullable(sediSource).orElse("").trim()) &&
+				Optional.ofNullable(optAceService).flatMap(Function.identity()).isPresent();
+	}
+
+	/**
+	 * Sedi da ACE: le entità organizzative valide oggi che hanno un codice SIPER (idnsip, che resta il sedeId usato
+	 * da bandi e gestori), convertite in SiperSede: codice UO, denominazione e indirizzo principale.
+	 */
+	private List<SiperSede> sediAce() {
+		final long start = System.currentTimeMillis();
+		final List<SimpleEntitaOrganizzativaWebDto> eos = optAceService.get()
+				.entitaOrganizzativaFind(ACE_MAX_RESULTS, null, LocalDate.now(), null);
+		final List<SiperSede> sedi = Optional.ofNullable(eos).orElse(Collections.emptyList())
+				.stream()
+				.filter(eo -> Optional.ofNullable(eo.getIdnsip()).filter(s -> !s.trim().isEmpty()).isPresent())
+				.map(SiperService::toSiperSede)
+				.collect(Collectors.toList());
+		LOGGER.info("ace: {} entita organizzative, {} sedi con idnsip in {} ms",
+				Optional.ofNullable(eos).map(List::size).orElse(0), sedi.size(), System.currentTimeMillis() - start);
+		if (eos != null && eos.size() >= ACE_MAX_RESULTS) {
+			LOGGER.warn("ace: raggiunto il limite di {} entita organizzative, l'elenco delle sedi potrebbe essere incompleto", ACE_MAX_RESULTS);
+		}
+		return sedi;
+	}
+
+	private static SiperSede toSiperSede(SimpleEntitaOrganizzativaWebDto eo) {
+		final SiperSede sede = new SiperSede();
+		sede.setSedeId(eo.getIdnsip().trim());
+		sede.setDescrizione(eo.getDenominazione());
+		sede.setSigla(eo.getSigla());
+		// codice UO (es. 084000 -> "UO: 084.000" nell'etichetta): solo se ha il formato atteso
+		Optional.ofNullable(eo.getCdsuo()).map(String::trim).filter(cdsuo -> cdsuo.length() > 3).ifPresent(sede::setTitCa);
+		final Optional<IndirizzoWebDto> indirizzo = Optional.ofNullable(eo.getIndirizzoPrincipale());
+		// indirizzo mai null: le sedi senza indirizzo sarebbero escluse dal filtro su "SEDE DA UTILIZZARE"
+		sede.setIndirizzo(indirizzo
+				.map(i -> String.join(" ", Arrays.asList(
+						Optional.ofNullable(i.getVia()).orElse(""), Optional.ofNullable(i.getCivico()).orElse(""))).trim())
+				.orElse(""));
+		indirizzo.map(IndirizzoWebDto::getCap).ifPresent(sede::setCap);
+		indirizzo.map(IndirizzoWebDto::getComune).ifPresent(sede::setCitta);
+		indirizzo.map(IndirizzoWebDto::getSiglaProvincia).ifPresent(sede::setProv);
+		indirizzo.map(IndirizzoWebDto::getComuneCodiceCnr).ifPresent(sede::setCodCitta);
+		return sede;
+	}
+
+	/** Sedi non ancora presenti nell'anagrafica (sedi.json nel repository), aggiunte in coda. */
+	private void addStaticSedi(List<SiperSede> sedi, ObjectMapper objectMapper) {
+		try {
+			Optional.ofNullable(cmisService
+					.createAdminSession()
+					.getObjectByPath(SEDI_JSON))
+					.filter(Document.class::isInstance)
+					.map(Document.class::cast)
+					.map(Document::getContentStream)
+					.map(ContentStream::getStream)
+					.ifPresent(inputStream1 -> {
+						try {
+							sedi.addAll(Arrays.asList(objectMapper.readValue(inputStream1, SiperSede[].class)));
+						} catch (IOException e) {
+							LOGGER.error("Cannot read document of sedi.json", e);
+						}
+					});
+		} catch (CmisObjectNotFoundException _ex) {
+			LOGGER.warn("sedi.json not found");
+		}
+	}
+
     public Optional<SiperSede> cacheableSiperSede(String key) {
         LOGGER.info("evaluating key {}", key);
 		Map<String, SiperSede> sediSiper = sediSiper();
@@ -216,6 +296,12 @@ public class SiperService implements InitializingBean {
     }
 
 	private List<SiperSede> sediSiper(Optional<String> sede) {
+		// le sedi si leggono da ACE (entità organizzative), con la stessa struttura di SIPER (SiperSede)
+		if (!sede.isPresent() && useAce()) {
+			final List<SiperSede> sedi = sediAce();
+			addStaticSedi(sedi, new ObjectMapper());
+			return sedi;
+		}
 
 		RestTemplate rt = new RestTemplate();
 		rt.getInterceptors().add(

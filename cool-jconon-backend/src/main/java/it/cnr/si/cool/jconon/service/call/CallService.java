@@ -3590,7 +3590,7 @@ public class CallService {
         orderCalls(criteriaCalls, params);
         List<Map<String, Object>> items = new ArrayList<>();
         ItemIterable<QueryResult> calls = criteriaCalls.executeQuery(session, false, defaultContext)
-                .skipTo(params.getPage() * defaultContext.getMaxItemsPerPage()).getPage(defaultContext.getMaxItemsPerPage());
+                .skipTo(Optional.ofNullable(params.getPage()).orElse(0) * defaultContext.getMaxItemsPerPage()).getPage(defaultContext.getMaxItemsPerPage());
         final long totalNumItems = calls.getTotalNumItems();
         for (QueryResult result : calls) {
             Map<String, Object> call = CMISUtil.convertToProperties(session.getObject(
