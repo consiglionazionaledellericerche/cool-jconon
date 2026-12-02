@@ -4,11 +4,11 @@
 
 publiccodeYmlVersion: '0'
 name: cool-jconon
-releaseDate: '2026-11-30'
+releaseDate: '2026-12-02'
 landingURL: 'https://selezionionline.cnr.it'
 url: 'https://github.com/consiglionazionaledellericerche/cool-jconon'
 applicationSuite: cool
-softwareVersion: 6.0.4
+softwareVersion: 6.0.5
 developmentStatus: stable
 softwareType: standalone/web
 platforms:
