@@ -139,7 +139,7 @@ public class JCONONNodeMetadataService extends NodeMetadataService implements In
                                     doc.getPropertyValue(JCONONPropertyIds.CALL_DATA_INPA.value())
                             )).collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue)));
         }
-        call = (Folder) call.updateProperties(properties, true);
+        call.updateProperties(properties);
         /*
         // Oltre a quelli che erano candidati notifico anche a tutti queli che hanno attiva la notifica sui nuovi bandi
         // notifica push agli iscritti (asincrona)
@@ -148,7 +148,7 @@ public class JCONONNodeMetadataService extends NodeMetadataService implements In
                 call.getPropertyValue(JCONONPropertyIds.CALL_CODICE.value()),
                 call.getPropertyValue(JCONONPropertyIds.CALL_PROFILO.value()),
                 call.getPropertyValue(JCONONPropertyIds.CALL_DESCRIZIONE.value()),
-                call.getPropertyValue(JCONONPropertyIds.CALL_DATA_FINE_INVIO_DOMANDE.value()),
+                (Calendar) properties.get(JCONONPropertyIds.CALL_DATA_FINE_INVIO_DOMANDE.value()),
                 call.getPropertyValue(JCONONPropertyIds.CALL_GROUP_CAN_SUBMIT_APPLICATION.value()));
 
     }
