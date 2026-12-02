@@ -26,6 +26,7 @@ import it.cnr.cool.web.scripts.exception.ClientMessageException;
 import it.cnr.si.cool.jconon.cmis.model.JCONONDocumentType;
 import it.cnr.si.cool.jconon.cmis.model.JCONONPolicyType;
 import it.cnr.si.cool.jconon.cmis.model.JCONONPropertyIds;
+import it.cnr.si.cool.jconon.push.PushNotificationService;
 import it.cnr.si.cool.jconon.util.JcononGroups;
 import org.apache.chemistry.opencmis.client.api.*;
 import org.apache.chemistry.opencmis.client.bindings.spi.BindingSession;
@@ -51,6 +52,8 @@ public class JCONONNodeMetadataService extends NodeMetadataService implements In
     private CMISService cmisService;
     @Autowired
     protected I18nService i18NService;
+    @Autowired
+    protected PushNotificationService pushNotificationService;
     @Override
     protected CmisObject updateObjectProperties(Session cmisSession, BindingSession bindingSession,
                                                 String objectId, String objectTypeId, String objectParentId,
@@ -136,7 +139,18 @@ public class JCONONNodeMetadataService extends NodeMetadataService implements In
                                     doc.getPropertyValue(JCONONPropertyIds.CALL_DATA_INPA.value())
                             )).collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue)));
         }
-        call.updateProperties(properties);
+        call = (Folder) call.updateProperties(properties, true);
+        /*
+        // Oltre a quelli che erano candidati notifico anche a tutti queli che hanno attiva la notifica sui nuovi bandi
+        // notifica push agli iscritti (asincrona)
+         */
+        pushNotificationService.notifyCallReopen(
+                call.getPropertyValue(JCONONPropertyIds.CALL_CODICE.value()),
+                call.getPropertyValue(JCONONPropertyIds.CALL_PROFILO.value()),
+                call.getPropertyValue(JCONONPropertyIds.CALL_DESCRIZIONE.value()),
+                call.getPropertyValue(JCONONPropertyIds.CALL_DATA_FINE_INVIO_DOMANDE.value()),
+                call.getPropertyValue(JCONONPropertyIds.CALL_GROUP_CAN_SUBMIT_APPLICATION.value()));
+
     }
 
     @Override

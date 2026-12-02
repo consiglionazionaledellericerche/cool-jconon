@@ -159,6 +159,30 @@ public class PushNotificationService {
         }
     }
 
+    /** Riapertura bando pubblicato: a tutti gli iscritti all'argomento che possono presentare domanda. */
+    @Async("threadPoolTaskExecutor")
+    public void notifyCallReopen(String codice, String profilo, String descrizione, Calendar scadenza, String groupCanSubmit) {
+        if (!enabled) {
+            return;
+        }
+        try {
+            final String body = Optional.ofNullable(profilo).filter(s -> !s.trim().isEmpty())
+                    .orElse(Optional.ofNullable(descrizione).map(PushNotificationService::plain).orElse(""));
+            final String text = truncate(body) + (scadenza != null ? " — scadenza " + format(scadenza) : "");
+            final Map<String, Object> payload = payload("Riapertura bando " + codice, text,
+                    "/call-detail?callCode=" + encode(codice), "call-" + codice);
+            int sent = 0;
+            for (PushSettings settings : repository.findAll()) {
+                if (settings.topics.contains(TOPIC_CALLS) && canSubmit(settings.userId, groupCanSubmit)) {
+                    sent += deliver(settings, payload);
+                }
+            }
+            LOGGER.info("Push call reopen {} sent to {} devices", codice, sent);
+        } catch (Exception e) {
+            LOGGER.error("Push call reopen {} failed", codice, e);
+        }
+    }
+
     @Async("threadPoolTaskExecutor")
     public void notifyConvocation(String userId, String codiceBando) {
         notifyUser(userId, TOPIC_CONVOCATIONS, "Convocazione — bando " + codiceBando,
