@@ -70,10 +70,28 @@ public class ChildrenController {
                                                             schema = @Schema(type = "integer", defaultValue = "20")) @Max(100) @RequestParam("offset") Integer offset,
                                                     @RequestParam("parentId") String parentId,
                                                     @RequestParam(name = "type", required = false) String type,
-                                                    @RequestParam(name = "fetchObject", required = false, defaultValue = "false") Boolean fetchObject) {
+                                                    @RequestParam(name = "fetchObject", required = false, defaultValue = "false") Boolean fetchObject,
+                                                    @Parameter(description = "Elementi per pagina, al posto di offset (massimo 100)")
+                                                    @RequestParam(name = "size", required = false) Integer size,
+                                                    @Parameter(description = "Ricerca nel nome del file")
+                                                    @RequestParam(name = "name", required = false) String name,
+                                                    @Parameter(description = "Ricerca nel titolo (cm:title)")
+                                                    @RequestParam(name = "title", required = false) String title,
+                                                    @Parameter(description = "Ricerca nella descrizione (cm:description)")
+                                                    @RequestParam(name = "description", required = false) String description,
+                                                    @Parameter(description = "Ricerca nel contenuto del file")
+                                                    @RequestParam(name = "content", required = false) String content,
+                                                    @Parameter(description = "Ricerca nel codice del PTA")
+                                                    @RequestParam(name = "codice", required = false) String codice,
+                                                    @Parameter(description = "Ricerca nella descrizione del PTA")
+                                                    @RequestParam(name = "ptaDescrizione", required = false) String ptaDescrizione,
+                                                    @Parameter(description = "Ordinamento: cmis:name, cmis:lastModificationDate, cmis:creationDate, " +
+                                                            "jconon_attachment_pta:codice, jconon_attachment_pta:inizio, jconon_attachment_pta:fine")
+                                                    @RequestParam(name = "order", required = false) String order,
+                                                    @RequestParam(name = "direction", required = false, defaultValue = "asc") String direction) {
         Session session = cmisService.getCurrentCMISSession(req);
         final OperationContext defaultContext = session.getDefaultContext();
-        defaultContext.setMaxItemsPerPage(offset);
+        defaultContext.setMaxItemsPerPage(Optional.ofNullable(size).filter(value -> value > 0).map(value -> Math.min(value, 100)).orElse(offset));
         Map<String, Object> model = new HashMap<String, Object>();
 
         Criteria criteriaChildren = CriteriaFactory.createCriteria(
@@ -83,7 +101,15 @@ public class ChildrenController {
             criteriaChildren.addColumn(PropertyIds.OBJECT_ID);
         }
         criteriaChildren.add(Restrictions.inFolder(parentId));
-        criteriaChildren.addOrder(Order.asc(PropertyIds.CREATION_DATE));
+        // filtri delle pagine di documenti (Documentazione, Graduatorie, PTA, Modelli), ricerca full-text per parola
+        contains(criteriaChildren, PropertyIds.NAME, name);
+        contains(criteriaChildren, "cm:title", title);
+        contains(criteriaChildren, "cm:description", description);
+        contains(criteriaChildren, "TEXT", content);
+        contains(criteriaChildren, "jconon_attachment_pta:codice", codice);
+        contains(criteriaChildren, "jconon_attachment_pta:descrizione", ptaDescrizione);
+        final String orderBy = Optional.ofNullable(order).filter(ORDERS::contains).orElse(PropertyIds.CREATION_DATE);
+        criteriaChildren.addOrder("desc".equalsIgnoreCase(direction) ? Order.desc(orderBy) : Order.asc(orderBy));
         ItemIterable<QueryResult> results = criteriaChildren.executeQuery(session, false, defaultContext).getPage(Integer.MAX_VALUE);
 
         model.put("count", results.getTotalNumItems());
@@ -99,5 +125,22 @@ public class ChildrenController {
                 })
                 .collect(Collectors.toList()));
         return ResponseEntity.ok().body(model);
+    }
+
+    /** Ordinamenti ammessi. */
+    private static final java.util.Set<String> ORDERS = new java.util.HashSet<>(java.util.Arrays.asList(
+            PropertyIds.NAME, PropertyIds.LAST_MODIFICATION_DATE, PropertyIds.CREATION_DATE,
+            "jconon_attachment_pta:codice", "jconon_attachment_pta:inizio", "jconon_attachment_pta:fine"));
+
+    /** CONTAINS su ogni parola del testo (tutte devono comparire), con lo stesso formato usato per la ricerca dei bandi. */
+    private static void contains(Criteria criteria, String property, String text) {
+        if (text == null) {
+            return;
+        }
+        java.util.Arrays.stream(text.trim().split("\\s+"))
+                .map(word -> word.replaceAll("[\\\\'\"*?%()\\[\\]{}:~^!]", ""))
+                .filter(word -> !word.isEmpty())
+                .limit(5)
+                .forEach(word -> criteria.add(Restrictions.contains(property, "\'*" + word + "*\''")));
     }
 }

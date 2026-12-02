@@ -59,6 +59,8 @@ public class CoolJcononApplication {
 		config.addAllowedMethod("POST");
 		config.addAllowedMethod("DELETE");
 		config.addAllowedMethod("PATCH");
+		// nome del file scaricato (es. estrazioni Excel): leggibile dal frontend anche su un altro indirizzo
+		config.addExposedHeader("Content-Disposition");
 		source.registerCorsConfiguration("/**", config);
 		return new CorsFilter(source);
 	}

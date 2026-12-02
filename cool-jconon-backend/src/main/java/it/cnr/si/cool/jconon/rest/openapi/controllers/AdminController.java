@@ -98,6 +98,8 @@ public class AdminController {
     @Autowired
     private BulkInfoCoolService bulkInfoCoolService;
     @Autowired
+    private it.cnr.cool.cmis.service.ACLService aclService;
+    @Autowired
     private BulkInfoCoolSerializer bulkInfoCoolSerializer;
 
     /* ------------------------------------------------------------------ */
@@ -193,6 +195,77 @@ public class AdminController {
         params.put("parentNodeRef", Collections.singletonList(parentNodeRef));
         params.put("childFullName", Collections.singletonList(childFullName));
         return ResponseEntity.ok(webScriptClient.delete(authorizedSession(req, RBAC_GROUPS, RBAC_GESTORI), "cnr/groups/children", params));
+    }
+
+    @Operation(summary = "Modifica il nome visualizzato di un gruppo (azione \"modifica\" del legacy)")
+    @PutMapping("/groups/display-name")
+    public ResponseEntity<JsonNode> groupDisplayName(HttpServletRequest req, @RequestBody GroupDisplayNameRequest request) {
+        final String nodeRef = authorityNodeRef(request.getNodeRef());
+        if (request.getDisplayName() == null || request.getDisplayName().trim().isEmpty()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "displayName is required");
+        }
+        final Map<String, Object> body = Collections.singletonMap("properties",
+                Collections.singletonMap("cm:authorityDisplayName", request.getDisplayName().trim()));
+        return ResponseEntity.ok(webScriptClient.post(authorizedSession(req, RBAC_GROUPS, RBAC_GESTORI),
+                "api/metadata/node/" + nodeRef.replace("://", "/"), body));
+    }
+
+    @Operation(summary = "Autorizzazioni sul nodo di un gruppo o di un utente (azione \"autorizzazioni\" del legacy)")
+    @GetMapping(value = "/groups/acl", produces = MediaType.APPLICATION_JSON_VALUE)
+    public ResponseEntity<String> groupAcl(HttpServletRequest req, @RequestParam("nodeRef") String nodeRef) {
+        return ResponseEntity.ok(aclService.getPermission(authorizedSession(req, RBAC_GROUPS, RBAC_GESTORI),
+                authorityNodeRef(nodeRef)).toString());
+    }
+
+    @Operation(summary = "Assegna un ruolo (FullControl, Read, Write) sul nodo di un gruppo o di un utente")
+    @PostMapping("/groups/acl")
+    public ResponseEntity<Void> addGroupAcl(HttpServletRequest req, @RequestBody GroupAclRequest acl) {
+        aclService.addAcl(authorizedSession(req, RBAC_GROUPS, RBAC_GESTORI), authorityNodeRef(acl.getNodeRef()),
+                Collections.singletonMap(acl.getAuthority(), authorityRole(acl.getRole())));
+        return ResponseEntity.ok().build();
+    }
+
+    @Operation(summary = "Rimuove un ruolo dal nodo di un gruppo o di un utente")
+    @DeleteMapping("/groups/acl")
+    public ResponseEntity<Void> removeGroupAcl(HttpServletRequest req,
+                                               @RequestParam("nodeRef") String nodeRef,
+                                               @RequestParam("authority") String authority,
+                                               @RequestParam("role") String role) {
+        aclService.removeAcl(authorizedSession(req, RBAC_GROUPS, RBAC_GESTORI), authorityNodeRef(nodeRef),
+                Collections.singletonMap(authority, authorityRole(role)));
+        return ResponseEntity.ok().build();
+    }
+
+    @Operation(summary = "Attiva o disattiva l'ereditarieta' dei permessi sul nodo di un gruppo o di un utente")
+    @PutMapping("/groups/acl/inherited")
+    public ResponseEntity<Void> groupAclInherited(HttpServletRequest req,
+                                                  @RequestParam("nodeRef") String nodeRef,
+                                                  @RequestParam("value") Boolean value) {
+        aclService.setInheritedPermission(authorizedSession(req, RBAC_GROUPS, RBAC_GESTORI), authorityNodeRef(nodeRef), value);
+        return ResponseEntity.ok().build();
+    }
+
+    /** nodeRef di un gruppo o utente (workspace://SpacesStore/uuid), senza versione: altri valori sono rifiutati. */
+    private String authorityNodeRef(String nodeRef) {
+        final String value = Optional.ofNullable(nodeRef).map(ref -> ref.split(";")[0].trim()).orElse("");
+        if (!value.matches("workspace://SpacesStore/[A-Za-z0-9\\-]+")) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "invalid nodeRef");
+        }
+        return value;
+    }
+
+    /** Ruoli assegnabili su gruppi e utenti, come nel legacy (FullControl, Read, Write). */
+    private it.cnr.cool.cmis.model.ACLType authorityRole(String role) {
+        try {
+            final it.cnr.cool.cmis.model.ACLType type = it.cnr.cool.cmis.model.ACLType.valueOf(role);
+            if (type == it.cnr.cool.cmis.model.ACLType.FullControl || type == it.cnr.cool.cmis.model.ACLType.Read
+                    || type == it.cnr.cool.cmis.model.ACLType.Write) {
+                return type;
+            }
+        } catch (IllegalArgumentException | NullPointerException e) {
+            // ruolo non valido
+        }
+        throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "invalid role");
     }
 
     /* ------------------------------------------------------------------ */
@@ -447,6 +520,19 @@ public class AdminController {
         private String parent_node_ref;
         private List<String> zones;
         private Map<String, Object> extraProperty;
+    }
+
+    @Data
+    public static class GroupDisplayNameRequest {
+        private String nodeRef;
+        private String displayName;
+    }
+
+    @Data
+    public static class GroupAclRequest {
+        private String nodeRef;
+        private String authority;
+        private String role;
     }
 
     @Data

@@ -50,6 +50,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
@@ -96,6 +97,8 @@ public class CommissionersRegistryController {
     private UserService userService;
     @Autowired
     private CacheRepository cacheRepository;
+    @Autowired
+    private it.cnr.si.cool.jconon.service.CommissionersExportService commissionersExportService;
 
     /* ------------------------------------------------------------------ */
     /* Commissari                                                           */
@@ -188,6 +191,20 @@ public class CommissionersRegistryController {
                 .filter(person -> person.get("username") != null)
                 .forEach(person -> person.put("account", account(bindingSession, (String) person.get("username"))));
         return ResponseEntity.ok(page(new ArrayList<>(people.values()), position, !exhausted, total));
+    }
+
+    @Operation(summary = "Estrazione Excel dei commissari, in background: il link al file arriva per email",
+            description = "Foglio Commissari (una riga per persona con il numero di incarichi, dal più alto) e foglio Incarichi " +
+                    "(una riga per incarico con il bando). Restituisce l'indirizzo email a cui arriverà il link.")
+    @PostMapping("/commissioners/export")
+    public ResponseEntity<Map<String, Object>> exportCommissioners(HttpServletRequest req) {
+        checkConcorsi(req);
+        final CMISUser user = cmisService.getCMISUserFromSession(req);
+        commissionersExportService.exportAsync(cmisService.getCurrentCMISSession(req), user.getId(),
+                it.cnr.si.cool.jconon.util.Utility.getContextURL(req), frontendURL(req));
+        final Map<String, Object> body = new HashMap<>();
+        body.put("email", Optional.ofNullable(user.getEmail()).orElse(""));
+        return ResponseEntity.ok(body);
     }
 
     @Operation(summary = "Bandi in cui la persona è stata commissario (per username, oppure cognome e nome se senza utenza)")
@@ -283,6 +300,20 @@ public class CommissionersRegistryController {
         return ResponseEntity.ok(page(items, to, to < usernames.size(), usernames.size()));
     }
 
+    @Operation(summary = "Estrazione Excel dei responsabili del procedimento, in background: il link al file arriva per email",
+            description = "Foglio RdP (una riga per persona con i dati dell'utenza e il numero di bandi, dal più alto) e foglio Bandi " +
+                    "(una riga per RdP e bando). Restituisce l'indirizzo email a cui arriverà il link.")
+    @PostMapping("/rdp/export")
+    public ResponseEntity<Map<String, Object>> exportRdp(HttpServletRequest req) {
+        checkConcorsi(req);
+        final CMISUser user = cmisService.getCMISUserFromSession(req);
+        commissionersExportService.exportRdpAsync(cmisService.getCurrentCMISSession(req), cmisService.getCurrentBindingSession(req),
+                user.getId(), it.cnr.si.cool.jconon.util.Utility.getContextURL(req), frontendURL(req));
+        final Map<String, Object> body = new HashMap<>();
+        body.put("email", Optional.ofNullable(user.getEmail()).orElse(""));
+        return ResponseEntity.ok(body);
+    }
+
     @Operation(summary = "Dati dell'utente e bandi di cui è responsabile del procedimento")
     @GetMapping("/rdp/calls")
     public ResponseEntity<Map<String, Object>> rdpCalls(HttpServletRequest req, @RequestParam("username") String username) {
@@ -332,6 +363,29 @@ public class CommissionersRegistryController {
     private static final Comparator<Map<String, Object>> BY_END_DESC = Comparator
             .comparing((Map<String, Object> call) -> (Long) call.get("dataFine"), Comparator.nullsLast(Comparator.reverseOrder()))
             .thenComparing(call -> String.valueOf(call.get("codice")));
+
+    /** Indirizzo del frontend che ha fatto la richiesta (Origin, oppure l'origine del Referer), per il link nell'email. */
+    private String frontendURL(HttpServletRequest req) {
+        String candidate = Optional.ofNullable(req.getHeader("Origin"))
+                .filter(origin -> !origin.isEmpty() && !"null".equals(origin))
+                .orElse(null);
+        if (candidate == null) {
+            final String referer = req.getHeader("Referer");
+            if (referer != null) {
+                try {
+                    final java.net.URI uri = java.net.URI.create(referer);
+                    if (uri.getScheme() != null && uri.getAuthority() != null) {
+                        candidate = uri.getScheme() + "://" + uri.getAuthority();
+                    }
+                } catch (IllegalArgumentException e) {
+                    candidate = null;
+                }
+            }
+        }
+        return Optional.ofNullable(candidate)
+                .filter(url -> url.matches("https?://[A-Za-z0-9.\\-]+(:\\d+)?"))
+                .orElse(null);
+    }
 
     private void checkConcorsi(HttpServletRequest req) {
         final CMISUser user = cmisService.getCMISUserFromSession(req);
