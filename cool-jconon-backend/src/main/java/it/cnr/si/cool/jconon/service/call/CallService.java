@@ -645,7 +645,7 @@ public class CallService {
             return;
         }
         final CMISUser user = userService.loadUserForConfirm(userId);
-        if (user == null || user.isAdmin() || isMemberOfConcorsiGroup(user)) {
+        if (user == null || user.isAdmin() || isMemberOfConcorsiGroup(user) || properties.get(PropertyIds.OBJECT_TYPE_ID).equals(JCONONFolderType.JCONON_CALL_EMPLOYEES.value())) {
             return;
         }
         final String sedeId = Optional.ofNullable(properties.get(CALL_SEDE_ID)).map(String::valueOf).map(String::trim)

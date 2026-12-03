@@ -138,7 +138,7 @@ public class PushNotificationService {
     /** Notifica di prova a tutti i dispositivi dell'utente, indipendentemente dagli argomenti. */
     public int test(String userId) {
         return repository.find(userId)
-                .map(settings -> deliver(settings, payload("Selezioni online CNR",
+                .map(settings -> deliver(settings, payload("Selezioni online",
                         "Le notifiche sono attive su questo dispositivo.", "/", "test")))
                 .orElse(0);
     }
