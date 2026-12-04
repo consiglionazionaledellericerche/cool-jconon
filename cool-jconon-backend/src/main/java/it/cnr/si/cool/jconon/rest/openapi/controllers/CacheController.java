@@ -28,6 +28,8 @@ public class CacheController {
     private CacheRepository cacheRepository;
     @Autowired
     private CommissionConfProperties commissionConfProperties;
+    @Autowired
+    private it.cnr.cool.cmis.service.VersionService versionService;
 
     @GetMapping
     public ResponseEntity<Map<String, Object>> list(HttpServletRequest req) {
@@ -41,6 +43,8 @@ public class CacheController {
                 CacheRepository.JSONLIST_APPLICATION_NO_ASPECTS_FOREIGN,
                 cacheRepository.getApplicationNoAspectsForeign()
         );
+        // versione dell'applicazione: parametro v delle etichette remote (/rest/i18n), come nel legacy
+        model.put("version", versionService.getVersion());
         return ResponseEntity.ok().body(model);
     }
 

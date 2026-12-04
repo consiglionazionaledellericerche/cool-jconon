@@ -1145,11 +1145,11 @@ public class CallService {
         if (publish && !alreadyPublished && !typeService.hasSecondaryType(call, JCONONPolicyType.JCONON_MACRO_CALL.value())) {
             // notifica push agli iscritti (asincrona)
             pushNotificationService.notifyNewCall(
+                    call.getId(),
                     call.getPropertyValue(JCONONPropertyIds.CALL_CODICE.value()),
                     call.getPropertyValue(JCONONPropertyIds.CALL_PROFILO.value()),
                     call.getPropertyValue(JCONONPropertyIds.CALL_DESCRIZIONE.value()),
-                    call.getPropertyValue(JCONONPropertyIds.CALL_DATA_FINE_INVIO_DOMANDE.value()),
-                    call.getPropertyValue(JCONONPropertyIds.CALL_GROUP_CAN_SUBMIT_APPLICATION.value()));
+                    call.getPropertyValue(JCONONPropertyIds.CALL_DATA_FINE_INVIO_DOMANDE.value()));
         }
         return call;
     }

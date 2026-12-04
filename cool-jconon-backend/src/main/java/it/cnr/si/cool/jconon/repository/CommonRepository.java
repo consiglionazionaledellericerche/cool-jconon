@@ -234,6 +234,8 @@ public class CommonRepository {
                                 putIfPresent(call, "profilo", folder.getPropertyValue(JCONONPropertyIds.CALL_PROFILO.value()));
                                 putIfPresent(call, "struttura", folder.getPropertyValue(JCONONPropertyIds.CALL_STRUTTURA_DESTINATARIA.value()));
                                 putIfPresent(call, "sede", folder.getPropertyValue(JCONONPropertyIds.CALL_SEDE.value()));
+                                // gruppo della commissione del bando: chi ne fa parte è abilitato come commissario
+                                putIfPresent(call, "commissione", folder.getPropertyValue(JCONONPropertyIds.CALL_COMMISSIONE.value()));
                                 Optional.ofNullable(folder.<Calendar>getPropertyValue(JCONONPropertyIds.CALL_DATA_FINE_INVIO_DOMANDE.value()))
                                         .ifPresent(fine -> call.put("dataFine", fine.getTimeInMillis()));
                                 calls.add(call);

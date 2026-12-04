@@ -145,11 +145,11 @@ public class JCONONNodeMetadataService extends NodeMetadataService implements In
         // notifica push agli iscritti (asincrona)
          */
         pushNotificationService.notifyCallReopen(
+                call.getId(),
                 call.getPropertyValue(JCONONPropertyIds.CALL_CODICE.value()),
                 call.getPropertyValue(JCONONPropertyIds.CALL_PROFILO.value()),
                 call.getPropertyValue(JCONONPropertyIds.CALL_DESCRIZIONE.value()),
-                (Calendar) properties.get(JCONONPropertyIds.CALL_DATA_FINE_INVIO_DOMANDE.value()),
-                call.getPropertyValue(JCONONPropertyIds.CALL_GROUP_CAN_SUBMIT_APPLICATION.value()));
+                (Calendar) properties.get(JCONONPropertyIds.CALL_DATA_FINE_INVIO_DOMANDE.value()));
 
     }
 

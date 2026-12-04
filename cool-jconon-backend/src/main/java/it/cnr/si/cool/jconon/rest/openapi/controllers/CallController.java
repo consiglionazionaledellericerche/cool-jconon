@@ -13,6 +13,7 @@ import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import io.swagger.v3.oas.annotations.security.SecurityRequirements;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import it.cnr.cool.cmis.service.CMISService;
+import it.cnr.cool.security.service.impl.alfresco.CMISUser;
 import it.cnr.cool.cmis.service.NodeMetadataService;
 import it.cnr.cool.util.CMISUtil;
 import it.cnr.si.cool.jconon.cmis.model.JCONONPropertyIds;
@@ -45,7 +46,10 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 @RestController
 @RequestMapping(ApiRoutes.V1_CALL)
@@ -141,12 +145,26 @@ public class CallController {
     @GetMapping(ApiRoutes.COMMISSIONS)
     public ResponseEntity<List<Map<String, Serializable>>> commissions(HttpServletRequest req) {
         Session cmisSession = cmisService.getCurrentCMISSession(req);
-        String userName = cmisService.getCMISUserFromSession(req).getUserName();
+        final CMISUser cmisUser = cmisService.getCMISUserFromSession(req);
+        String userName = cmisUser.getUserName();
+        // gruppi dell'utente senza il prefisso GROUP_, per riconoscere i bandi in cui è abilitato come commissario
+        final Set<String> groups = Optional.ofNullable(cmisUser.getGroupsArray())
+                .map(list -> list.stream()
+                        .filter(Objects::nonNull)
+                        .map(group -> group.startsWith("GROUP_") ? group.substring("GROUP_".length()) : group)
+                        .collect(Collectors.toSet()))
+                .orElseGet(Collections::emptySet);
         List<Map<String, Serializable>> commissionCalls = commonRepository.getCommissionCalls(
                 userName,
                 cmisSession,
                 false
         );
+        commissionCalls.forEach(call -> {
+            final Serializable group = call.remove("commissione");
+            final String name = group == null ? null : group.toString();
+            call.put("abilitato", name != null &&
+                    groups.contains(name.startsWith("GROUP_") ? name.substring("GROUP_".length()) : name));
+        });
         return ResponseEntity.ok().body(
                 commissionCalls
         );

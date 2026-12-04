@@ -18,7 +18,11 @@
 package it.cnr.si.cool.jconon.push;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import it.cnr.cool.cmis.service.CMISService;
 import it.cnr.cool.security.service.UserService;
+import org.apache.chemistry.opencmis.client.runtime.ObjectIdImpl;
+import org.apache.chemistry.opencmis.commons.data.Ace;
+import org.apache.chemistry.opencmis.commons.data.Acl;
 import it.cnr.cool.security.service.impl.alfresco.CMISUser;
 import it.cnr.si.cool.jconon.push.PushSubscriptionRepository.PushEndpoint;
 import it.cnr.si.cool.jconon.push.PushSubscriptionRepository.PushSettings;
@@ -78,6 +82,9 @@ public class PushNotificationService {
     private PushSubscriptionRepository repository;
     @Autowired
     private UserService userService;
+    @Autowired
+    private CMISService cmisService;
+    private static final String GROUP_EVERYONE = "GROUP_EVERYONE";
 
     private final ObjectMapper mapper = new ObjectMapper();
     private volatile WebPushSender sender;
@@ -143,9 +150,9 @@ public class PushNotificationService {
                 .orElse(0);
     }
 
-    /** Nuovo bando pubblicato: a tutti gli iscritti all'argomento che possono presentare domanda. */
+    /** Nuovo bando pubblicato: agli iscritti all'argomento che possono vedere il bando (autorizzazioni del bando). */
     @Async("threadPoolTaskExecutor")
-    public void notifyNewCall(String codice, String profilo, String descrizione, Calendar scadenza, String groupCanSubmit) {
+    public void notifyNewCall(String callId, String codice, String profilo, String descrizione, Calendar scadenza) {
         if (!enabled) {
             return;
         }
@@ -155,9 +162,10 @@ public class PushNotificationService {
             final String text = truncate(body) + (scadenza != null ? " — scadenza " + format(scadenza) : "");
             final Map<String, Object> payload = payload("Nuovo bando " + codice, text,
                     "/call-detail?callCode=" + encode(codice), "call-" + codice);
+            final Set<String> readers = readers(callId);
             int sent = 0;
             for (PushSettings settings : repository.findAll()) {
-                if (settings.topics.contains(TOPIC_CALLS) && canSubmit(settings.userId, groupCanSubmit)) {
+                if (settings.topics.contains(TOPIC_CALLS) && canSee(settings.userId, readers)) {
                     sent += deliver(settings, payload);
                 }
             }
@@ -167,9 +175,9 @@ public class PushNotificationService {
         }
     }
 
-    /** Riapertura bando pubblicato: a tutti gli iscritti all'argomento che possono presentare domanda. */
+    /** Riapertura o proroga del bando: agli iscritti all'argomento che possono vedere il bando (autorizzazioni del bando). */
     @Async("threadPoolTaskExecutor")
-    public void notifyCallReopen(String codice, String profilo, String descrizione, Calendar scadenza, String groupCanSubmit) {
+    public void notifyCallReopen(String callId, String codice, String profilo, String descrizione, Calendar scadenza) {
         if (!enabled) {
             return;
         }
@@ -179,9 +187,10 @@ public class PushNotificationService {
             final String text = truncate(body) + (scadenza != null ? " — scadenza " + format(scadenza) : "");
             final Map<String, Object> payload = payload("Riapertura bando " + codice, text,
                     "/call-detail?callCode=" + encode(codice), "call-" + codice);
+            final Set<String> readers = readers(callId);
             int sent = 0;
             for (PushSettings settings : repository.findAll()) {
-                if (settings.topics.contains(TOPIC_CALLS) && canSubmit(settings.userId, groupCanSubmit)) {
+                if (settings.topics.contains(TOPIC_CALLS) && canSee(settings.userId, readers)) {
                     sent += deliver(settings, payload);
                 }
             }
@@ -289,13 +298,40 @@ public class PushNotificationService {
         return Collections.singletonMap("notification", notification);
     }
 
-    private boolean canSubmit(String userId, String groupCanSubmit) {
-        if (groupCanSubmit == null || groupCanSubmit.isEmpty()) {
+    /**
+     * Chi può leggere il bando: utenti e gruppi delle autorizzazioni (dirette ed ereditate) della cartella del bando.
+     * Ogni ruolo di Alfresco comprende la lettura. Senza bando o in caso di errore: nessuno (null).
+     */
+    private Set<String> readers(String callId) {
+        if (callId == null || callId.isEmpty()) {
+            return null;
+        }
+        try {
+            final Acl acl = cmisService.createAdminSession().getAcl(new ObjectIdImpl(callId), false);
+            final Set<String> readers = Optional.ofNullable(acl).map(Acl::getAces).orElse(Collections.emptyList()).stream()
+                    .filter(ace -> ace.getPrincipalId() != null && ace.getPermissions() != null && !ace.getPermissions().isEmpty())
+                    .map(Ace::getPrincipalId)
+                    .collect(Collectors.toSet());
+            LOGGER.debug("Readers of call {}: {}", callId, readers);
+            return readers;
+        } catch (Exception e) {
+            LOGGER.warn("Unable to read the permissions of call {}: no push notification", callId, e);
+            return null;
+        }
+    }
+
+    /** L'utente vede il bando: amministratore, oppure lui o uno dei suoi gruppi (o tutti) tra chi può leggerlo. */
+    private boolean canSee(String userId, Set<String> readers) {
+        if (readers == null) {
+            return false;
+        }
+        if (readers.contains(GROUP_EVERYONE) || readers.contains(userId)) {
             return true;
         }
         try {
             final CMISUser user = userService.loadUserForConfirm(userId);
-            return user.isAdmin() || user.getGroupsArray().contains(groupCanSubmit);
+            return user.isAdmin() || Optional.ofNullable(user.getGroupsArray()).orElse(Collections.emptyList())
+                    .stream().anyMatch(readers::contains);
         } catch (Exception e) {
             return false;
         }
