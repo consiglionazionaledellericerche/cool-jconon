@@ -314,52 +314,77 @@ public class CallService {
             if (dataFineDomande == null)
                 continue;
             if (dataFineDomande.before(dataLimite) && dataFineDomande.after(Calendar.getInstance())) {
-                Criteria criteriaDomande = CriteriaFactory.createCriteria(JCONONFolderType.JCONON_APPLICATION.queryName());
-                criteriaDomande.addColumn(JCONONPropertyIds.APPLICATION_USER.value());
-                criteriaDomande.addColumn(JCONONPropertyIds.APPLICATION_NOME.value());
-                criteriaDomande.addColumn(JCONONPropertyIds.APPLICATION_COGNOME.value());
-                criteriaDomande.addColumn(JCONONPropertyIds.APPLICATION_EMAIL_COMUNICAZIONI.value());
-                criteriaDomande.add(Restrictions.inFolder((String) call.getPropertyById(PropertyIds.OBJECT_ID).getFirstValue()));
-                criteriaDomande.add(Restrictions.eq(JCONONPropertyIds.APPLICATION_STATO_DOMANDA.value(), ApplicationService.StatoDomanda.PROVVISORIA.getValue()));
-                ItemIterable<QueryResult> domande = criteriaDomande.executeQuery(cmisSession, false, cmisSession.getDefaultContext());
-                for (QueryResult application : domande.getPage(Integer.MAX_VALUE)) {
-                    EmailMessage message = new EmailMessage();
-                    List<String> emailList = new ArrayList<String>();
-                    try {
-                        CMISUser user = userService.loadUserForConfirm((String) application.getPropertyById(JCONONPropertyIds.APPLICATION_USER.value()).getFirstValue());
-                        if (Optional.ofNullable(call.<String>getPropertyValueById(JCONONPropertyIds.CALL_GROUP_CAN_SUBMIT_APPLICATION.value()))
-                                .map(groupName -> user.getGroupsArray().contains(groupName))
-                                .orElse(Boolean.TRUE)) {
-                            // stesso promemoria come notifica push, per chi l'ha attivata (anche senza email)
-                            pushNotificationService.notifyDeadline(user.getId(),
-                                    (String) call.getPropertyById(JCONONPropertyIds.CALL_CODICE.value()).getFirstValue(), dataFineDomande);
-                            final String email = Optional.ofNullable(
-                                    application.<String>getPropertyValueById(JCONONPropertyIds.APPLICATION_EMAIL_COMUNICAZIONI.value())
-                            ).orElse(user.getEmail());
-                            if (user != null && email != null) {
-                                emailList.add(email);
-                                message.setRecipients(emailList);
-                                message.setSubject(
-                                        i18NService.getLabel("subject-info", Locale.ITALY) +
-                                                i18NService.getLabel("subject-reminder-domanda", Locale.ITALY,
-                                                        call.getPropertyById(JCONONPropertyIds.CALL_CODICE.value()).getFirstValue(),
-                                                        removeHtmlFromString((String) call.getPropertyById(JCONONPropertyIds.CALL_DESCRIZIONE.value()).getFirstValue())));
-                                Map<String, Object> templateModel = new HashMap<String, Object>();
-                                templateModel.put("call", call);
-                                templateModel.put("folder", application);
-                                templateModel.put("message", context.getBean("messageMethod", Locale.ITALY));
-                                String body = Util.processTemplate(templateModel, "/pages/call/call.reminder.application.html.ftl");
-                                message.setBody(body);
-                                mailService.send(message);
-                                LOGGER.info("Spedita mail a {} per il bando {}", email, message.getSubject());
-                            }
-                        }
-                    } catch (Exception e) {
-                        LOGGER.error("Cannot send email for scheduler reminder application for call", e);
-                    }
-                }
+                sollecitaApplication(cmisSession, call, dataFineDomande);
             }
         }
+    }
+
+    /**
+     * Promemoria immediato alle domande ancora in bozza di un bando non scaduto (azione degli amministratori dal dettaglio
+     * del bando): stessa email e notifica push del sollecito automatico. Restituisce quante email sono partite.
+     */
+    public int sollecitaApplication(Session cmisSession, String callId) {
+        Criteria criteria = CriteriaFactory.createCriteria(JCONONFolderType.JCONON_CALL.queryName());
+        criteria.add(Restrictions.eq(PropertyIds.OBJECT_ID, callId));
+        for (QueryResult call : criteria.executeQuery(cmisSession, false, cmisSession.getDefaultContext()).getPage(1)) {
+            Calendar dataFineDomande = (Calendar) call.getPropertyById(JCONONPropertyIds.CALL_DATA_FINE_INVIO_DOMANDE.value()).getFirstValue();
+            if (dataFineDomande == null || !dataFineDomande.after(Calendar.getInstance())) {
+                throw new ClientMessageException("Il bando è scaduto: il promemoria si invia solo per i bandi aperti");
+            }
+            return sollecitaApplication(cmisSession, call, dataFineDomande);
+        }
+        throw new ClientMessageException("Bando non trovato");
+    }
+
+    /** Email e notifica push di promemoria ai candidati con domanda in bozza del bando; restituisce quante email sono partite. */
+    private int sollecitaApplication(Session cmisSession, QueryResult call, Calendar dataFineDomande) {
+        int sent = 0;
+        Criteria criteriaDomande = CriteriaFactory.createCriteria(JCONONFolderType.JCONON_APPLICATION.queryName());
+        criteriaDomande.addColumn(JCONONPropertyIds.APPLICATION_USER.value());
+        criteriaDomande.addColumn(JCONONPropertyIds.APPLICATION_NOME.value());
+        criteriaDomande.addColumn(JCONONPropertyIds.APPLICATION_COGNOME.value());
+        criteriaDomande.addColumn(JCONONPropertyIds.APPLICATION_EMAIL_COMUNICAZIONI.value());
+        criteriaDomande.add(Restrictions.inFolder((String) call.getPropertyById(PropertyIds.OBJECT_ID).getFirstValue()));
+        criteriaDomande.add(Restrictions.eq(JCONONPropertyIds.APPLICATION_STATO_DOMANDA.value(), ApplicationService.StatoDomanda.PROVVISORIA.getValue()));
+        ItemIterable<QueryResult> domande = criteriaDomande.executeQuery(cmisSession, false, cmisSession.getDefaultContext());
+        for (QueryResult application : domande.getPage(Integer.MAX_VALUE)) {
+            EmailMessage message = new EmailMessage();
+            List<String> emailList = new ArrayList<String>();
+            try {
+                CMISUser user = userService.loadUserForConfirm((String) application.getPropertyById(JCONONPropertyIds.APPLICATION_USER.value()).getFirstValue());
+                if (Optional.ofNullable(call.<String>getPropertyValueById(JCONONPropertyIds.CALL_GROUP_CAN_SUBMIT_APPLICATION.value()))
+                        .map(groupName -> user.getGroupsArray().contains(groupName))
+                        .orElse(Boolean.TRUE)) {
+                    // stesso promemoria come notifica push, per chi l'ha attivata (anche senza email)
+                    pushNotificationService.notifyDeadline(user.getId(),
+                            (String) call.getPropertyById(JCONONPropertyIds.CALL_CODICE.value()).getFirstValue(), dataFineDomande);
+                    final String email = Optional.ofNullable(
+                            application.<String>getPropertyValueById(JCONONPropertyIds.APPLICATION_EMAIL_COMUNICAZIONI.value())
+                    ).orElse(user.getEmail());
+                    if (user != null && email != null) {
+                        emailList.add(email);
+                        message.setRecipients(emailList);
+                        message.setSubject(
+                                i18NService.getLabel("subject-info", Locale.ITALY) +
+                                        i18NService.getLabel("subject-reminder-domanda", Locale.ITALY,
+                                                call.getPropertyById(JCONONPropertyIds.CALL_CODICE.value()).getFirstValue(),
+                                                removeHtmlFromString((String) call.getPropertyById(JCONONPropertyIds.CALL_DESCRIZIONE.value()).getFirstValue())));
+                        Map<String, Object> templateModel = new HashMap<String, Object>();
+                        templateModel.put("call", call);
+                        templateModel.put("folder", application);
+                        templateModel.put("message", context.getBean("messageMethod", Locale.ITALY));
+                        String body = Util.processTemplate(templateModel, "/pages/call/call.reminder.application.html.ftl");
+                        message.setBody(body);
+                        mailService.send(message);
+                        sent++;
+                        LOGGER.info("Spedita mail a {} per il bando {}", email, message.getSubject());
+                    }
+                }
+            } catch (Exception e) {
+                LOGGER.error("Cannot send email for scheduler reminder application for call", e);
+            }
+        }
+        return sent;
     }
 
     /**
@@ -672,12 +697,14 @@ public class CallService {
                        Map<String, Object> properties, Map<String, Object> aspectProperties) {
         Folder call;
         properties.putAll(aspectProperties);
-        String codiceBando = String.valueOf(properties.put(JCONONPropertyIds.CALL_CODICE.value(),
-                Optional.ofNullable(properties.get(JCONONPropertyIds.CALL_CODICE.value()))
+        // codice ripulito dagli spazi; senza codice (es. salvataggio di una sezione che non lo invia) il nome della
+        // cartella diventerebbe "BANDO null": prima String.valueOf(null) dava "null" e il controllo sotto non scattava
+        final String codiceBando = Optional.ofNullable(properties.get(JCONONPropertyIds.CALL_CODICE.value()))
                 .map(String::valueOf)
                 .map(String::trim)
-                .orElse(null)
-        ));
+                .filter(codice -> !codice.isEmpty())
+                .orElse(null);
+        properties.put(JCONONPropertyIds.CALL_CODICE.value(), codiceBando);
 
         /**
          * Verifico inizialmente se sto in creazione del Bando

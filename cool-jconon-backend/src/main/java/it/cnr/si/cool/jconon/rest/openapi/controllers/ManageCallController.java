@@ -40,6 +40,8 @@ import it.cnr.si.cool.jconon.repository.CommonRepository;
 import it.cnr.si.cool.jconon.rest.openapi.utils.AlfrescoWebScriptClient;
 import it.cnr.si.cool.jconon.rest.openapi.utils.ApiRoutes;
 import it.cnr.si.cool.jconon.service.cache.CompetitionFolderService;
+import it.cnr.si.cool.jconon.service.application.ApplicationService;
+import it.cnr.si.cool.jconon.cmis.model.JCONONFolderType;
 import it.cnr.si.cool.jconon.service.call.CallService;
 import it.cnr.si.cool.jconon.util.Utility;
 import lombok.Data;
@@ -132,6 +134,105 @@ public class ManageCallController {
         result.put(JCONONPropertyIds.CALL_ID_CATEGORIA_NORMATIVA_HELPDESK.value(),
                 call.getPropertyValue(JCONONPropertyIds.CALL_ID_CATEGORIA_NORMATIVA_HELPDESK.value()));
         return ResponseEntity.ok(result);
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* Protocollazione delle domande (solo amministratori)                   */
+    /* ------------------------------------------------------------------ */
+
+    private static final String PROTOCOL_ASPECT = "P:jconon_protocollo:common";
+
+    @Operation(summary = "Stato della protocollazione delle domande del bando (solo amministratori)")
+    @GetMapping("/{id}/protocol")
+    public ResponseEntity<Map<String, Object>> protocolStatus(HttpServletRequest req, @PathVariable String id) {
+        checkAdmin(req);
+        final Session session = cmisService.getCurrentCMISSession(req);
+        return ResponseEntity.ok(protocolStatus((Folder) session.getObject(id)));
+    }
+
+    @Operation(summary = "Protocolla le domande inviate del bando scaduto non ancora protocollate (solo amministratori)",
+            description = "Usa CallService.protocolApplication: numero progressivo del registro DOM dell'anno di scadenza, " +
+                    "data di protocollo pari alla scadenza del bando, protocollo stampato sulla domanda.")
+    @PostMapping("/{id}/protocol")
+    public ResponseEntity<Map<String, Object>> protocol(HttpServletRequest req, @PathVariable String id) {
+        checkAdmin(req);
+        final Session session = cmisService.getCurrentCMISSession(req);
+        final Folder call = (Folder) session.getObject(id);
+        final Map<String, Object> before = protocolStatus(call);
+        if (!Boolean.TRUE.equals(before.get("expired"))) {
+            throw new ClientMessageException("Le domande si protocollano solo dopo la scadenza del bando");
+        }
+        LOGGER.info("Protocollazione delle domande del bando {} richiesta da {}", call.getName(), currentUser(req).getId());
+        callService.protocolApplication(session, call);
+        final Folder refreshed = (Folder) session.getObject(id);
+        refreshed.refresh();
+        final Map<String, Object> after = protocolStatus(refreshed);
+        after.put("protocolledNow", ((Number) after.get("protocolled")).longValue() - ((Number) before.get("protocolled")).longValue());
+        return ResponseEntity.ok(after);
+    }
+
+    /** Domande inviate del bando (figlie dirette, come in protocolApplication) e quante sono già protocollate. */
+    private Map<String, Object> protocolStatus(Folder call) {
+        final List<Folder> confirmed = StreamSupport.stream(call.getChildren().spliterator(), false)
+                .filter(Folder.class::isInstance)
+                .map(Folder.class::cast)
+                .filter(folder -> folder.getType().getId().equals(JCONONFolderType.JCONON_APPLICATION.value()))
+                .filter(folder -> ApplicationService.StatoDomanda.CONFERMATA.getValue().equals(
+                        folder.getPropertyValue(JCONONPropertyIds.APPLICATION_STATO_DOMANDA.value())))
+                .collect(Collectors.toList());
+        final long protocolled = confirmed.stream()
+                .filter(folder -> Optional.ofNullable(folder.getSecondaryTypes()).orElse(Collections.emptyList()).stream()
+                        .anyMatch(type -> PROTOCOL_ASPECT.equals(type.getId())))
+                .count();
+        final Calendar deadline = call.getPropertyValue(JCONONPropertyIds.CALL_DATA_FINE_INVIO_DOMANDE.value());
+        final Map<String, Object> result = new HashMap<>();
+        result.put("confirmed", confirmed.size());
+        result.put("protocolled", protocolled);
+        result.put("toProtocol", confirmed.size() - protocolled);
+        result.put("deadline", deadline == null ? null : deadline.getTime());
+        result.put("expired", deadline != null && deadline.before(Calendar.getInstance()));
+        return result;
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* Promemoria delle domande in bozza (amministratori e gruppo CONCORSI) */
+    /* ------------------------------------------------------------------ */
+
+    @Operation(summary = "Domande ancora in bozza del bando (amministratori e gruppo CONCORSI)")
+    @GetMapping("/{id}/draft-reminder")
+    public ResponseEntity<Map<String, Object>> draftReminderStatus(HttpServletRequest req, @PathVariable String id) {
+        checkConcorsi(req);
+        final Session session = cmisService.getCurrentCMISSession(req);
+        final Folder call = (Folder) session.getObject(id);
+        final long drafts = StreamSupport.stream(call.getChildren().spliterator(), false)
+                .filter(Folder.class::isInstance)
+                .map(Folder.class::cast)
+                .filter(folder -> folder.getType().getId().equals(JCONONFolderType.JCONON_APPLICATION.value()))
+                .filter(folder -> ApplicationService.StatoDomanda.PROVVISORIA.getValue().equals(
+                        folder.getPropertyValue(JCONONPropertyIds.APPLICATION_STATO_DOMANDA.value())))
+                .count();
+        final Calendar deadline = call.getPropertyValue(JCONONPropertyIds.CALL_DATA_FINE_INVIO_DOMANDE.value());
+        final Map<String, Object> result = new HashMap<>();
+        result.put("drafts", drafts);
+        result.put("deadline", deadline == null ? null : deadline.getTime());
+        result.put("expired", deadline == null || !deadline.after(Calendar.getInstance()));
+        return ResponseEntity.ok(result);
+    }
+
+    @Operation(summary = "Invia subito il promemoria ai candidati con domanda in bozza (amministratori e gruppo CONCORSI, bando aperto)",
+            description = "Stessa email e notifica push del sollecito automatico (CallService.sollecitaApplication)")
+    @PostMapping("/{id}/draft-reminder")
+    public ResponseEntity<Map<String, Object>> draftReminder(HttpServletRequest req, @PathVariable String id) {
+        checkConcorsi(req);
+        LOGGER.info("Promemoria delle domande in bozza del bando {} richiesto da {}", id, currentUser(req).getId());
+        final int sent = callService.sollecitaApplication(cmisService.getCurrentCMISSession(req), id);
+        return ResponseEntity.ok(Collections.singletonMap("sent", sent));
+    }
+
+    private void checkAdmin(HttpServletRequest req) {
+        if (!currentUser(req).isAdmin()) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+        }
     }
 
     @Operation(summary = "Elimina un bando")
