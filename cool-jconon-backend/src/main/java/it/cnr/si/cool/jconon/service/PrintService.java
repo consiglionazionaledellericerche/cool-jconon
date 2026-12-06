@@ -3632,6 +3632,27 @@ public class PrintService {
         return cell;
     }
 
+    /**
+     * Foglio Excel dei bandi indicati, con le stesse colonne dell'estrazione dei bandi (es. i bandi collegati a un PTA).
+     */
+    public HSSFWorkbook callsWorkbook(Session session, List<String> ids, String contexURL) {
+        final HSSFWorkbook wb = createHSSFWorkbook(headCSVCall, "Bandi");
+        final HSSFSheet sheet = wb.getSheetAt(0);
+        int index = 1;
+        for (String callId : ids) {
+            final Folder callObject = (Folder) session.getObject(callId);
+            CMISUser user;
+            try {
+                user = userService.loadUserForConfirm(callObject.getPropertyValue(PropertyIds.CREATED_BY));
+            } catch (Exception e) {
+                user = null;
+            }
+            getRecordCSVCall(session, callObject, user, contexURL, sheet, index++);
+        }
+        autoSizeColumns(wb);
+        return wb;
+    }
+
     protected HSSFWorkbook createHSSFWorkbook(List<String> head, String sheetName) {
         HSSFWorkbook wb = new HSSFWorkbook();
         HSSFSheet sheet = wb.createSheet(HSSFUtil.getSheetNameValid(sheetName));

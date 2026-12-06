@@ -40,6 +40,22 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ResponseStatusException;
 
+import it.cnr.si.cool.jconon.cmis.model.JCONONFolderType;
+import it.cnr.si.cool.jconon.cmis.model.JCONONPropertyIds;
+import it.cnr.si.cool.jconon.service.PrintService;
+import it.cnr.si.cool.jconon.util.Utility;
+import org.apache.chemistry.opencmis.client.api.QueryResult;
+import org.apache.chemistry.opencmis.commons.PropertyIds;
+import org.springframework.http.ContentDisposition;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.Calendar;
+import java.util.Comparator;
+import java.util.List;
+import java.util.stream.Collectors;
 import javax.servlet.http.HttpServletRequest;
 import java.util.HashMap;
 import java.util.Map;
@@ -65,6 +81,8 @@ public class LibraryController {
     private CMISService cmisService;
     @Autowired
     private CacheRepository cacheRepository;
+    @Autowired
+    private PrintService printService;
 
     @Operation(summary = "Cartella di documenti (es. manuali, graduatorie, pta, Modelli/F_jconon_call_folder)",
             description = "Restituisce id e nome della cartella e se l'utente può caricarvi documenti.")
@@ -99,5 +117,97 @@ public class LibraryController {
                 .map(actions -> actions.getAllowableActions().contains(Action.CAN_CREATE_DOCUMENT))
                 .orElse(false));
         return ResponseEntity.ok(result);
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* Bandi collegati a un PTA (aspect P:jconon_attachment_pta:aspect)      */
+    /* ------------------------------------------------------------------ */
+
+    @Operation(summary = "Bandi collegati a un PTA",
+            description = "Bandi con l'aspect del PTA il cui riferimento (jconon_attachment_pta:noderef) è il PTA indicato; " +
+                    "si vedono solo i bandi visibili all'utente.")
+    // id come parametro e non nel percorso: gli id dei documenti contengono ";1.0" e il firewall di Spring Security
+    // rifiuta gli URL con ";" (anche codificato %3B) nel percorso
+    @GetMapping("/pta/calls")
+    public ResponseEntity<List<Map<String, Object>>> ptaCalls(HttpServletRequest req, @RequestParam("id") String id) {
+        final Session session = authenticatedSession(req);
+        return ResponseEntity.ok(findPtaCalls(session, id).stream()
+                .map(LibraryController::callSummary)
+                .collect(Collectors.toList()));
+    }
+
+    @Operation(summary = "Estrazione Excel dei bandi collegati a un PTA",
+            description = "Stesse colonne dell'estrazione dei bandi.")
+    @GetMapping("/pta/calls.xls")
+    public ResponseEntity<byte[]> ptaCallsXls(HttpServletRequest req, @RequestParam("id") String id) throws IOException {
+        final Session session = authenticatedSession(req);
+        final CmisObject pta = session.getObject(id);
+        final List<String> ids = findPtaCalls(session, id).stream().map(Folder::getId).collect(Collectors.toList());
+        final ByteArrayOutputStream out = new ByteArrayOutputStream();
+        printService.callsWorkbook(session, ids, Utility.getContextURL(req)).write(out);
+        final String codice = Optional.ofNullable(pta.<String>getPropertyValue(JCONONPropertyIds.ATTACHMENT_PTA_CODICE.value()))
+                .orElse(pta.getName()).replaceAll("[^A-Za-z0-9_\\-]", "_");
+        return ResponseEntity.ok()
+                .contentType(MediaType.parseMediaType("application/vnd.ms-excel"))
+                .header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.attachment()
+                        .filename("bandi-pta-" + codice + ".xls").build().toString())
+                .body(out.toByteArray());
+    }
+
+    private Session authenticatedSession(HttpServletRequest req) {
+        final CMISUser user = cmisService.getCMISUserFromSession(req);
+        if (user == null || user.isGuest()) {
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
+        }
+        return cmisService.getCurrentCMISSession(req);
+    }
+
+    /** Bandi il cui riferimento al PTA è il nodeRef del documento (come nel legacy, che lo salva in fase di creazione). */
+    private List<Folder> findPtaCalls(Session session, String ptaId) {
+        final CmisObject pta;
+        try {
+            pta = session.getObject(ptaId);
+        } catch (CmisObjectNotFoundException e) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+        }
+        // il riferimento nel bando è l'id CMIS del PTA senza versione (come cmis:versionSeriesId), non "workspace://…"
+        final String nodeRef = ManageCallController.noderefId(Optional.ofNullable(pta.<String>getPropertyValue(PropertyIds.VERSION_SERIES_ID))
+                .orElse(pta.getId()));
+        final String query = "SELECT C.cmis:objectId FROM " + JCONONFolderType.JCONON_CALL.queryName() + " C" +
+                " JOIN jconon_attachment_pta:aspect P ON C.cmis:objectId = P.cmis:objectId" +
+                // entrambe le forme del riferimento: id CMIS e nodeRef completo
+                " WHERE P." + JCONONPropertyIds.CALL_ASPECT_PTA_NODEREF.value() + " IN ('" + nodeRef.replace("'", "\\'") + "'," +
+                " 'workspace://SpacesStore/" + nodeRef.replace("'", "\\'") + "')";
+        final List<Folder> calls = new ArrayList<>();
+        for (QueryResult result : session.query(query, false).getPage(Integer.MAX_VALUE)) {
+            final String callId = result.getPropertyValueByQueryName("C.cmis:objectId");
+            try {
+                final CmisObject call = session.getObject(callId);
+                if (call instanceof Folder) {
+                    calls.add((Folder) call);
+                }
+            } catch (CmisObjectNotFoundException | CmisPermissionDeniedException e) {
+                // bando non più visibile all'utente
+            }
+        }
+        calls.sort(Comparator.comparing((Folder call) -> Optional.ofNullable(call.<Calendar>getPropertyValue(
+                JCONONPropertyIds.CALL_DATA_INIZIO_INVIO_DOMANDE.value())).map(Calendar::getTimeInMillis).orElse(0L)).reversed());
+        return calls;
+    }
+
+    private static Map<String, Object> callSummary(Folder call) {
+        final Map<String, Object> result = new HashMap<>();
+        result.put("objectId", call.getId());
+        result.put("objectTypeId", call.getType().getId());
+        result.put("codice", call.getPropertyValue(JCONONPropertyIds.CALL_CODICE.value()));
+        result.put("descrizione", call.getPropertyValue(JCONONPropertyIds.CALL_DESCRIZIONE.value()));
+        result.put("numeroPosti", call.getPropertyValue(JCONONPropertyIds.CALL_NUMERO_POSTI.value()));
+        result.put("sede", call.getPropertyValue(JCONONPropertyIds.CALL_SEDE.value()));
+        result.put("pubblicato", call.getPropertyValue(JCONONPropertyIds.CALL_PUBBLICATO.value()));
+        result.put("dataInizio", Optional.ofNullable(call.<Calendar>getPropertyValue(JCONONPropertyIds.CALL_DATA_INIZIO_INVIO_DOMANDE.value()))
+                .map(Calendar::getTime).orElse(null));
+        result.put("dataFine", Optional.ofNullable(call.<Calendar>getPropertyValue(JCONONPropertyIds.CALL_DATA_FINE_INVIO_DOMANDE.value()))
+                .map(Calendar::getTime).orElse(null));
+        return result;
     }
 }

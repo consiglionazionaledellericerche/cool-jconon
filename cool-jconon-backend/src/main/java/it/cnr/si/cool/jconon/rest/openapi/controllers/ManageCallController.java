@@ -48,6 +48,7 @@ import lombok.Data;
 import org.apache.chemistry.opencmis.client.api.CmisObject;
 import org.apache.chemistry.opencmis.client.api.Document;
 import org.apache.chemistry.opencmis.client.api.Folder;
+import org.apache.chemistry.opencmis.client.api.QueryResult;
 import org.apache.chemistry.opencmis.client.api.Session;
 import org.apache.chemistry.opencmis.client.bindings.spi.BindingSession;
 import org.apache.chemistry.opencmis.client.runtime.ObjectIdImpl;
@@ -133,6 +134,80 @@ public class ManageCallController {
                 call.getPropertyValue(JCONONPropertyIds.CALL_ID_CATEGORIA_TECNICO_HELPDESK.value()));
         result.put(JCONONPropertyIds.CALL_ID_CATEGORIA_NORMATIVA_HELPDESK.value(),
                 call.getPropertyValue(JCONONPropertyIds.CALL_ID_CATEGORIA_NORMATIVA_HELPDESK.value()));
+        return ResponseEntity.ok(result);
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* Scelte di "PTA di riferimento" e "Bando di riferimento" (ribando)     */
+    /* ------------------------------------------------------------------ */
+
+    @Operation(summary = "PTA selezionabili come riferimento di un bando (come loadPTA del legacy)")
+    @GetMapping("/pta-options")
+    public ResponseEntity<List<Map<String, Object>>> ptaOptions(HttpServletRequest req) {
+        final Session session = cmisService.getCurrentCMISSession(req);
+        // valore: id CMIS senza versione, la forma in cui Alfresco espone le proprietà noderef (es. jconon_attachment_pta:noderef
+        // del bando vale "47f8a64a-…"); con "workspace://SpacesStore/…" la scelta salvata non veniva riconosciuta
+        // ordinamento in memoria (dal più recente): non tutte le proprietà del tipo sono ordinabili nella query
+        final String query = "SELECT * FROM jconon_attachment_pta:document";
+        final List<Map<String, Object>> result = new ArrayList<>();
+        for (QueryResult item : session.query(query, false).getPage(100)) {
+            final Map<String, Object> option = new HashMap<>();
+            option.put("value", noderefId(Optional.ofNullable(item.<String>getPropertyValueById(PropertyIds.VERSION_SERIES_ID))
+                    .orElse(item.getPropertyValueById(PropertyIds.OBJECT_ID))));
+            option.put("codice", item.getPropertyValueById("jconon_attachment_pta:codice"));
+            option.put("descrizione", item.getPropertyValueById("jconon_attachment_pta:descrizione"));
+            option.put("inizio", Optional.ofNullable(item.<Calendar>getPropertyValueById("jconon_attachment_pta:inizio"))
+                    .map(Calendar::getTimeInMillis).orElse(0L));
+            result.add(option);
+        }
+        result.sort(Comparator.comparing((Map<String, Object> option) -> (Long) option.get("inizio")).reversed());
+        return ResponseEntity.ok(result);
+    }
+
+    /** Id CMIS senza prefisso "workspace://SpacesStore/" né versione (";1.0"). */
+    static String noderefId(String id) {
+        if (id == null) {
+            return null;
+        }
+        final String uuid = id.substring(id.lastIndexOf('/') + 1);
+        final int version = uuid.indexOf(';');
+        return version < 0 ? uuid : uuid.substring(0, version);
+    }
+
+    @Operation(summary = "Bandi selezionabili come riferimento di un ribando (come loadRecall del legacy)",
+            description = "Bandi dello stesso tipo iniziati negli ultimi 5 anni, escluso il bando corrente; con il profilo, " +
+                    "solo quelli dello stesso profilo.")
+    @GetMapping("/recall-options")
+    public ResponseEntity<List<Map<String, Object>>> recallOptions(HttpServletRequest req,
+                                                                   @RequestParam("type") String type,
+                                                                   @RequestParam(value = "profilo", required = false) String profilo,
+                                                                   @RequestParam(value = "exclude", required = false) String exclude) {
+        final Session session = cmisService.getCurrentCMISSession(req);
+        final String queryName = session.getTypeDefinition(type).getQueryName();
+        final Calendar from = Calendar.getInstance();
+        from.add(Calendar.YEAR, -5);
+        final java.text.SimpleDateFormat iso = new java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSSXXX");
+        final boolean withProfilo = Optional.ofNullable(profilo).filter(value -> !value.isEmpty()).isPresent();
+        final StringBuilder query = new StringBuilder("SELECT C.cmis:objectId, C.alfcmis:nodeRef, C.jconon_call:codice, C.jconon_call:sede FROM ")
+                .append(queryName).append(" C");
+        if (withProfilo) {
+            query.append(" JOIN jconon_call:aspect_inquadramento I ON C.cmis:objectId = I.cmis:objectId");
+        }
+        query.append(" WHERE C.jconon_call:data_inizio_invio_domande_index >= TIMESTAMP '").append(iso.format(from.getTime())).append("'");
+        Optional.ofNullable(exclude).filter(value -> !value.isEmpty())
+                .ifPresent(value -> query.append(" AND C.cmis:objectId <> '").append(value.replace("'", "\\'")).append("'"));
+        if (withProfilo) {
+            query.append(" AND I.jconon_call:profilo = '").append(profilo.replace("'", "\\'")).append("'");
+        }
+        query.append(" ORDER BY C.jconon_call:data_inizio_invio_domande_index ASC");
+        final List<Map<String, Object>> result = new ArrayList<>();
+        for (QueryResult item : session.query(query.toString(), false).getPage(100)) {
+            final Map<String, Object> option = new HashMap<>();
+            option.put("value", noderefId(item.getPropertyValueByQueryName("C.cmis:objectId")));
+            option.put("codice", item.getPropertyValueByQueryName("C.jconon_call:codice"));
+            option.put("sede", item.getPropertyValueByQueryName("C.jconon_call:sede"));
+            result.add(option);
+        }
         return ResponseEntity.ok(result);
     }
 
