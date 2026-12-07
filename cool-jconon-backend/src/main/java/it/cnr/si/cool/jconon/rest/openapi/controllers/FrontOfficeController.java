@@ -26,8 +26,19 @@ import it.cnr.cool.cmis.service.CMISService;
 import it.cnr.cool.security.service.impl.alfresco.CMISUser;
 import it.cnr.cool.service.frontOffice.FrontOfficeService;
 import it.cnr.cool.service.frontOffice.TypeDocument;
+import it.cnr.cool.frontOfficeHandler.AlfrescoHandler;
+import it.cnr.cool.service.util.Notice;
+import it.cnr.si.opencmis.criteria.Criteria;
+import it.cnr.si.opencmis.criteria.CriteriaFactory;
+import it.cnr.si.opencmis.criteria.Order;
+import it.cnr.si.opencmis.criteria.restrictions.Restrictions;
+import org.apache.chemistry.opencmis.client.api.ItemIterable;
+import org.apache.chemistry.opencmis.client.api.OperationContext;
+import org.apache.chemistry.opencmis.client.api.QueryResult;
+import org.apache.chemistry.opencmis.client.api.Session;
 import it.cnr.si.cool.jconon.rest.openapi.utils.ApiRoutes;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
@@ -51,6 +62,12 @@ public class FrontOfficeController {
     private CMISService cmisService;
     @Autowired
     private FrontOfficeService frontOfficeService;
+    @Autowired
+    private AlfrescoHandler alfrescoHandler;
+    @Value("${dataDictionary.path}")
+    private String dataDictionaryPath;
+    /** Id della cartella degli avvisi, letto alla prima richiesta. */
+    private volatile String noticeFolderId;
 
     @Operation(summary = "Avvisi in corso di validità (pubblicati e non scaduti), per la home e il menu Avvisi")
     @GetMapping("/notices")
@@ -65,10 +82,69 @@ public class FrontOfficeController {
     public ResponseEntity<Map<String, Object>> manageNotices(HttpServletRequest req,
                                                              @RequestParam(value = "typeBando", required = false) String typeBando,
                                                              @RequestParam(value = "after", required = false) String after,
-                                                             @RequestParam(value = "before", required = false) String before) {
+                                                             @RequestParam(value = "before", required = false) String before,
+                                                             @RequestParam(value = "page", required = false) Integer page,
+                                                             @RequestParam(value = "size", required = false) Integer size) {
         checkAdmin(req);
-        return ResponseEntity.ok(frontOfficeService.getNotice(cmisService.getCurrentCMISSession(req),
-                cmisService.createAdminSession(), emptyToNull(after), emptyToNull(before), true, emptyToNull(typeBando)));
+        if (page == null) {
+            // senza paginazione: tutti gli avvisi, come prima (lento con centinaia di avvisi)
+            return ResponseEntity.ok(frontOfficeService.getNotice(cmisService.getCurrentCMISSession(req),
+                    cmisService.createAdminSession(), emptyToNull(after), emptyToNull(before), true, emptyToNull(typeBando)));
+        }
+        return ResponseEntity.ok(noticePage(cmisService.getCurrentCMISSession(req), emptyToNull(typeBando),
+                emptyToNull(after), emptyToNull(before), Math.max(page, 0), Math.min(Math.max(Optional.ofNullable(size).orElse(20), 1), 200)));
+    }
+
+    /**
+     * Una pagina di avvisi con la stessa query di FrontOfficeService (tipologia, periodo di pubblicazione, ordinati per
+     * numero e data decrescenti): Alfresco restituisce solo gli avvisi della pagina invece di tutti (centinaia, ~10s).
+     */
+    /** Cartella degli avvisi: dataDictionaryPath + "/" + TypeDocument.Notice.getFolder(), come in AlfrescoHandler. */
+    private String noticeFolderId(Session session) {
+        if (noticeFolderId == null) {
+            noticeFolderId = session.getObjectByPath(dataDictionaryPath + "/" + TypeDocument.Notice.getFolder()).getId();
+        }
+        return noticeFolderId;
+    }
+
+    private Map<String, Object> noticePage(Session session, String typeBando, String after, String before, int page, int size) {
+        final Criteria criteria = CriteriaFactory.createCriteria(CoolPropertyIds.NOTICE_QUERY_NAME.value());
+        // nella cartella degli avvisi (la stessa in cui li scrive AlfrescoHandler): con IN_TREE Alfresco restituisce
+        // anche il numero totale esatto
+        criteria.add(Restrictions.inTree(noticeFolderId(session)));
+        if (typeBando != null) {
+            criteria.add(Restrictions.eq(CoolPropertyIds.NOTICE_TYPE.value(), typeBando));
+        }
+        if (after != null && before != null) {
+            final Calendar start = Calendar.getInstance(TimeZone.getTimeZone("UTC"));
+            start.setTimeInMillis(Long.parseLong(after));
+            start.set(Calendar.HOUR_OF_DAY, 0);
+            final Calendar end = Calendar.getInstance(TimeZone.getTimeZone("UTC"));
+            end.setTimeInMillis(Long.parseLong(before));
+            end.set(Calendar.HOUR_OF_DAY, 23);
+            end.set(Calendar.MINUTE, 59);
+            criteria.add(Restrictions.between(CoolPropertyIds.NOTICE_DATA.value(), start.getTime(), end.getTime(), false, true, false));
+        }
+        criteria.addOrder(Order.desc(CoolPropertyIds.NOTICE_NUMBER.value()));
+        criteria.addOrder(Order.desc(CoolPropertyIds.NOTICE_DATA.value()));
+        final OperationContext context = session.createOperationContext();
+        context.setIncludeAllowableActions(false);
+        context.setMaxItemsPerPage(size);
+        final ItemIterable<QueryResult> results = criteria.executeQuery(session, false, context).skipTo((long) page * size).getPage(size);
+        final List<Notice> docs = new ArrayList<>();
+        for (QueryResult result : results) {
+            docs.add(new Notice(result, null));
+        }
+        final Map<String, Object> model = new HashMap<>();
+        model.put("docs", docs);
+        model.put("total", results.getTotalNumItems());
+        model.put("hasMore", results.getHasMoreItems());
+        model.put("page", page);
+        model.put("size", size);
+        if (page == 0) {
+            model.put("maxNotice", alfrescoHandler.getMax(CoolPropertyIds.NOTICE_QUERY_NAME.value(), CoolPropertyIds.NOTICE_NUMBER.value()));
+        }
+        return model;
     }
 
     @Operation(summary = "Tutte le FAQ, anche non visibili (amministratori)")
