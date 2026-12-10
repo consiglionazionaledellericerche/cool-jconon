@@ -139,7 +139,7 @@ public class SPID {
                 .filter(this::isAllowedFrontend);
         try {
             final String ticket = spidIntegrationService.idpResponse(samlResponse);
-            LOGGER.info("Ticket: {}", ticket);
+            LOGGER.info("SPID login completed");
             res.addCookie(getCookie(ticket, req.isSecure()));
             if (frontend.isPresent()) {
                 // il ticket va al frontend nel frammento dell'indirizzo (non arriva ai server), come l'accesso SSO

@@ -18,7 +18,6 @@
 package it.cnr.si.cool.jconon.spid.service;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.sun.org.apache.xerces.internal.parsers.DOMParser;
 import it.cnr.cool.cmis.service.CMISService;
 import it.cnr.cool.exception.CoolUserFactoryException;
 import it.cnr.cool.security.service.UserService;
@@ -42,6 +41,7 @@ import org.opensaml.saml2.core.*;
 import org.opensaml.saml2.core.impl.*;
 import org.opensaml.saml2.core.validator.ResponseSchemaValidator;
 import org.opensaml.saml2.metadata.EntityDescriptor;
+import org.opensaml.security.SAMLSignatureProfileValidator;
 import org.opensaml.saml2.metadata.IDPSSODescriptor;
 import org.opensaml.saml2.metadata.KeyDescriptor;
 import org.opensaml.saml2.metadata.provider.AbstractReloadingMetadataProvider;
@@ -79,6 +79,11 @@ import org.springframework.core.io.Resource;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.w3c.dom.Element;
+import org.w3c.dom.Document;
+import javax.xml.XMLConstants;
+import javax.xml.parsers.DocumentBuilder;
+import javax.xml.parsers.DocumentBuilderFactory;
+import javax.xml.parsers.ParserConfigurationException;
 import org.xml.sax.InputSource;
 import org.xml.sax.SAXException;
 
@@ -537,18 +542,18 @@ public class SPIDIntegrationService implements InitializingBean {
     public Response decodeAndValidateSamlResponse(String encodedResponse) throws SAMLException, AuthenticationException {
         String decodedResponse = new String(Base64.decode(encodedResponse), StandardCharsets.UTF_8);
 
-        LOGGER.info("Validating SAML response: {}", decodedResponse);
+        // la risposta contiene dati personali (nome, codice fiscale, data di nascita): solo a livello TRACE
+        LOGGER.trace("Validating SAML response: {}", decodedResponse);
 
         Response response;
         try {
-            DOMParser parser = new DOMParser();
-            parser.parse(new InputSource(new StringReader(decodedResponse)));
+            final Document document = parseSecure(decodedResponse);
             response =
                     (Response)
                             Configuration.getUnmarshallerFactory()
-                                    .getUnmarshaller(parser.getDocument().getDocumentElement())
-                                    .unmarshall(parser.getDocument().getDocumentElement());
-        } catch (IOException | SAXException | UnmarshallingException ex) {
+                                    .getUnmarshaller(document.getDocumentElement())
+                                    .unmarshall(document.getDocumentElement());
+        } catch (IOException | SAXException | ParserConfigurationException | UnmarshallingException | ClassCastException ex) {
             throw new SAMLException("Cannot decode xml encoded response", ex);
         }
         final Map<String, SPIDRequest> stringAuthnRequestMap = spidRepository.get();
@@ -569,13 +574,43 @@ public class SPIDIntegrationService implements InitializingBean {
             throw new SAMLException("InResponseTo not found");
         }
         final SPIDRequest spidRequest = any.get().getValue();
-        //spidRepository.removeAuthnRequest(spidRequest.getId());
 
         validateResponse(response, spidRequest);
         validateAssertion(response, spidRequest);
         validateSignature(response);
+        // la richiesta vale una sola volta: la stessa risposta SAML non può essere ripresentata (replay)
+        if (stringAuthnRequestMap.remove(any.get().getKey()) == null) {
+            throw new SAMLException("InResponseTo already used");
+        }
 
         return response;
+    }
+
+    /**
+     * Legge l'XML della risposta SAML senza DOCTYPE né entità esterne (XXE): la risposta arriva da chiunque
+     * su un endpoint pubblico e viene letta prima di ogni altro controllo.
+     */
+    static Document parseSecure(String xml) throws ParserConfigurationException, SAXException, IOException {
+        final DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
+        factory.setNamespaceAware(true);
+        factory.setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true);
+        factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
+        factory.setFeature("http://xml.org/sax/features/external-general-entities", false);
+        factory.setFeature("http://xml.org/sax/features/external-parameter-entities", false);
+        factory.setFeature("http://apache.org/xml/features/nonvalidating/load-external-dtd", false);
+        factory.setXIncludeAware(false);
+        factory.setExpandEntityReferences(false);
+        final DocumentBuilder builder = factory.newDocumentBuilder();
+        builder.setEntityResolver((publicId, systemId) -> {
+            throw new SAXException("External entities are not allowed");
+        });
+        builder.setErrorHandler(new org.xml.sax.helpers.DefaultHandler() {
+            @Override
+            public void fatalError(org.xml.sax.SAXParseException e) throws SAXException {
+                throw e;
+            }
+        });
+        return builder.parse(new InputSource(new StringReader(xml)));
     }
 
     private void validateSignature(Response response) throws SAMLException {
@@ -622,6 +657,14 @@ public class SPIDIntegrationService implements InitializingBean {
 
     private boolean validate(Signature signature) {
         if (signature == null) {
+            return false;
+        }
+        // la firma deve riferirsi all'elemento che la contiene (Reference URI = ID dell'elemento), altrimenti
+        // si potrebbe firmare un'altra parte del documento (XML Signature Wrapping)
+        try {
+            new SAMLSignatureProfileValidator().validate(signature);
+        } catch (ValidationException ex) {
+            LOGGER.warn("SPID signature profile not valid: {}", ex.getMessage());
             return false;
         }
         // It's fine if any of the credentials match the signature

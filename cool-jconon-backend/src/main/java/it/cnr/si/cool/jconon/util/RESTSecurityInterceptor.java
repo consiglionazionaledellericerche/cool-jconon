@@ -177,8 +177,6 @@ public class RESTSecurityInterceptor implements ContainerRequestFilter, Exceptio
         String authorization = header.getFirst("Authorization");
         if (authorization != null) {
 
-            LOGGER.info("basic auth: " + authorization);
-
             Credentials credentials = extractCredentials(authorization);
 
             String username = credentials.getUsername();
@@ -202,11 +200,18 @@ public class RESTSecurityInterceptor implements ContainerRequestFilter, Exceptio
             return null;
         }
 
-        String usernameAndPasswordBase64 = authorization.split(" ")[1];
+        final String[] scheme = authorization.trim().split("\\s+", 2);
+        if (scheme.length != 2 || !AUTHENTICATION_SCHEME.equalsIgnoreCase(scheme[0])) {
+            throw new IllegalArgumentException("Authorization scheme not supported");
+        }
 
-        byte[] usernameAndPasswordByteArray = DatatypeConverter.parseBase64Binary(usernameAndPasswordBase64);
+        byte[] usernameAndPasswordByteArray = DatatypeConverter.parseBase64Binary(scheme[1]);
 
-        String [] usernameAndPassword = new String(usernameAndPasswordByteArray).split(":");
+        // la password può contenere ":", lo separa solo il primo
+        String [] usernameAndPassword = new String(usernameAndPasswordByteArray, java.nio.charset.StandardCharsets.UTF_8).split(":", 2);
+        if (usernameAndPassword.length != 2) {
+            throw new IllegalArgumentException("Authorization header not valid");
+        }
 
         String username = usernameAndPassword[0];
         String password = usernameAndPassword[1];
