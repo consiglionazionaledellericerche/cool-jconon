@@ -21,6 +21,7 @@ import org.springframework.boot.autoconfigure.EnableAutoConfiguration;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
 import org.springframework.boot.autoconfigure.freemarker.FreeMarkerAutoConfiguration;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.ImportResource;
 import org.springframework.scheduling.annotation.EnableScheduling;
@@ -28,6 +29,13 @@ import org.springframework.web.cors.CorsConfiguration;
 import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
 import org.springframework.web.filter.CorsFilter;
 import org.tuckey.web.filters.urlrewrite.UrlRewriteFilter;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import java.util.Arrays;
+import java.util.List;
+import java.util.Optional;
+import java.util.stream.Collectors;
 
 
 @SpringBootApplication(exclude = FreeMarkerAutoConfiguration.class)
@@ -35,6 +43,8 @@ import org.tuckey.web.filters.urlrewrite.UrlRewriteFilter;
 @EnableScheduling
 @EnableConfigurationProperties
 public class CoolJcononApplication {
+	private static final Logger LOGGER = LoggerFactory.getLogger(CoolJcononApplication.class);
+
 
 	@Bean
 	public UrlRewriteFilter getUrlRewriteFilter() {
@@ -46,11 +56,32 @@ public class CoolJcononApplication {
 		SpringApplication.run(CoolJcononApplication.class, args);
 	}
 
+	/**
+	 * Origini ammesse per le chiamate da un altro indirizzo (separate da virgola): per default i frontend di
+	 * frontend.urls. Solo se non è configurato nessuno dei due resta "*", come prima.
+	 */
+	@Value("${cors.allowed-origins:${frontend.urls:}}")
+	private String corsAllowedOrigins;
+
 	@Bean
 	public CorsFilter corsFilter() {
 		final UrlBasedCorsConfigurationSource source = new UrlBasedCorsConfigurationSource();
 		final CorsConfiguration config = new CorsConfiguration();
-		config.addAllowedOrigin("*");
+		final List<String> origins = Arrays.stream(Optional.ofNullable(corsAllowedOrigins).orElse("").split(","))
+				.map(String::trim)
+				.map(origin -> origin.replaceAll("/+$", ""))
+				.filter(origin -> !origin.isEmpty())
+				.collect(Collectors.toList());
+		if (origins.isEmpty()) {
+			LOGGER.warn("CORS: nessuna origine configurata (cors.allowed-origins o frontend.urls), ammesse tutte");
+			config.addAllowedOrigin("*");
+		} else {
+			// l'origine è schema://host[:porta]: da un frontend.urls con un percorso si tiene solo quella parte
+			origins.stream()
+					.map(origin -> origin.replaceAll("^(https?://[^/]+).*$", "$1"))
+					.distinct()
+					.forEach(config::addAllowedOrigin);
+		}
 		config.addAllowedHeader("*");
 		config.addAllowedMethod("OPTIONS");
 		config.addAllowedMethod("HEAD");

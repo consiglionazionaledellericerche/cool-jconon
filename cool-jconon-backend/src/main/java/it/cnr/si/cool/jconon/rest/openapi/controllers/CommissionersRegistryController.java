@@ -88,6 +88,8 @@ public class CommissionersRegistryController {
     private static final int CHUNK = 50;
     /** Valori per clausola IN di ogni query sui bandi di un RdP. */
     private static final int IN_CHUNK = 50;
+    /** Proprietà della persona: video sulla parità di genere visto. */
+    private static final String VIDEO_GENDER = "whatch_video_gender";
 
     @Autowired
     private CMISService cmisService;
@@ -97,6 +99,8 @@ public class CommissionersRegistryController {
     private UserService userService;
     @Autowired
     private CacheRepository cacheRepository;
+    @Autowired
+    private it.cnr.si.cool.jconon.repository.CommissionConfProperties commissionConfProperties;
     @Autowired
     private it.cnr.si.cool.jconon.service.CommissionersExportService commissionersExportService;
 
@@ -111,6 +115,9 @@ public class CommissionersRegistryController {
                                                              @RequestParam(value = "max", defaultValue = "10") int max,
                                                              @RequestParam(value = "filter", required = false) String filter) {
         checkConcorsi(req);
+        final BindingSession bindingSession = cmisService.getCurrentBindingSession(req);
+        // utenze lette una sola volta per richiesta
+        final Map<String, Map<String, Object>> accounts = new HashMap<>();
         final int persons = Math.max(1, Math.min(max, MAX_PERSONS));
         final Session session = cmisService.getCurrentCMISSession(req);
         final OperationContext context = session.createOperationContext();
@@ -186,11 +193,14 @@ public class CommissionersRegistryController {
             }
         }
         // dati dell'utenza solo per le persone della pagina
-        final BindingSession bindingSession = cmisService.getCurrentBindingSession(req);
         people.values().stream()
                 .filter(person -> person.get("username") != null)
-                .forEach(person -> person.put("account", account(bindingSession, (String) person.get("username"))));
-        return ResponseEntity.ok(page(new ArrayList<>(people.values()), position, !exhausted, total));
+                .forEach(person -> person.put("account",
+                        accounts.computeIfAbsent((String) person.get("username"), u -> account(bindingSession, u))));
+        final Map<String, Object> body = page(new ArrayList<>(people.values()), position, !exhausted, total);
+        // il frontend mostra lo stato del video solo se la visione è prevista
+        body.put("videoGender", Boolean.TRUE.equals(commissionConfProperties.getGender()));
+        return ResponseEntity.ok(body);
     }
 
     @Operation(summary = "Estrazione Excel dei commissari, in background: il link al file arriva per email",
@@ -467,6 +477,11 @@ public class CommissionersRegistryController {
             account.put("codiceFiscale", user.getCodicefiscale());
             account.put("ldap", Boolean.TRUE.equals(user.getLdapuser()));
             account.put("disabilitata", Boolean.TRUE.equals(user.getDisableAccount()) || Boolean.FALSE.equals(user.getEnabled()));
+            // video sulla parità di genere visto (proprietà della persona, come in ManageCallController)
+            account.put("videoGender", Optional.ofNullable(user.getOther())
+                    .map(other -> other.get(VIDEO_GENDER))
+                    .map(value -> Boolean.parseBoolean(String.valueOf(value)))
+                    .orElse(Boolean.FALSE));
         } catch (Exception e) {
             LOGGER.debug("User {} not found", username, e);
             account.put("notFound", true);

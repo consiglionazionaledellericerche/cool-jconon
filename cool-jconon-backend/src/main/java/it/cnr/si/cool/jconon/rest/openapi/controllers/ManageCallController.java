@@ -476,6 +476,8 @@ public class ManageCallController {
         final Folder call = checkManager(req, id);
         final Session session = cmisService.getCurrentCMISSession(req);
         final List<String> members = commissionMembers(req, call);
+        final boolean videoGender = Boolean.TRUE.equals(commissionConfProperties.getGender());
+        final BindingSession bindingSession = cmisService.getCurrentBindingSession(req);
         final List<Map<String, Object>> items = callService.getCommission(session, id)
                 .stream()
                 .map(CMISUtil::convertToProperties)
@@ -483,6 +485,10 @@ public class ManageCallController {
                     final Object username = map.get(COMMISSIONE_USERNAME);
                     map.put("abilitato", username != null && members.contains(username));
                     map.put("abilitabile", username != null && RUOLI_ABILITABILI.contains(map.get(COMMISSIONE_RUOLO)));
+                    // video sulla parità di genere visto (solo se la visione è prevista e c'è un'utenza)
+                    if (videoGender && username != null) {
+                        map.put("videoGenderWatched", hasWatchedVideo(bindingSession, String.valueOf(username)));
+                    }
                 })
                 .sorted(Comparator.comparing(map -> String.valueOf(map.get(COMMISSIONE_RUOLO))))
                 .collect(Collectors.toList());
