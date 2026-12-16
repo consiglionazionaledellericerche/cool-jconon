@@ -22,6 +22,7 @@ import org.keycloak.OAuth2Constants;
 import org.keycloak.adapters.springsecurity.authentication.KeycloakAuthenticationEntryPoint;
 import org.keycloak.adapters.springsecurity.authentication.KeycloakAuthenticationProvider;
 import org.keycloak.adapters.springsecurity.authentication.KeycloakLogoutHandler;
+import org.keycloak.adapters.springsecurity.token.KeycloakAuthenticationToken;
 import org.keycloak.adapters.springsecurity.config.KeycloakWebSecurityConfigurerAdapter;
 import org.keycloak.adapters.springsecurity.filter.AdapterStateCookieRequestMatcher;
 import org.keycloak.adapters.springsecurity.filter.KeycloakAuthenticationProcessingFilter;
@@ -33,6 +34,9 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Profile;
 import org.springframework.security.config.annotation.authentication.builders.AuthenticationManagerBuilder;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.AuthenticationException;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.config.annotation.method.configuration.EnableGlobalMethodSecurity;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
@@ -44,6 +48,10 @@ import org.springframework.security.web.authentication.session.SessionAuthentica
 import org.springframework.security.web.util.matcher.AntPathRequestMatcher;
 import org.springframework.security.web.util.matcher.OrRequestMatcher;
 
+import javax.servlet.ServletException;
+import javax.servlet.http.HttpServletRequest;
+import javax.servlet.http.HttpServletResponse;
+import java.io.IOException;
 import java.util.Optional;
 
 @Configuration
@@ -110,7 +118,27 @@ public class KeycloakConfiguration extends KeycloakWebSecurityConfigurerAdapter 
     @Bean
     @Override
     protected KeycloakAuthenticationProcessingFilter keycloakAuthenticationProcessingFilter() throws Exception {
-        KeycloakAuthenticationProcessingFilter filter = new KeycloakAuthenticationProcessingFilter(authenticationManagerBean());
+        KeycloakAuthenticationProcessingFilter filter = new KeycloakAuthenticationProcessingFilter(authenticationManagerBean()) {
+            /**
+             * Ritorno da Keycloak (/sso/login con il parametro code) in una sessione già autenticata: succede con il
+             * tasto indietro, con un secondo accesso da un'altra scheda o riaprendo una scheda vecchia. L'adapter
+             * rifiuterebbe di salvare il nuovo account ("Went to save Keycloak account ..., but already have
+             * KeycloakAuthenticationToken", errore 500): si toglie l'autenticazione precedente e vale quella nuova,
+             * che può anche essere di un altro utente.
+             */
+            @Override
+            public Authentication attemptAuthentication(HttpServletRequest request, HttpServletResponse response)
+                    throws AuthenticationException, IOException, ServletException {
+                final Authentication current = SecurityContextHolder.getContext().getAuthentication();
+                if (current instanceof KeycloakAuthenticationToken && current.isAuthenticated()
+                        && request.getParameter(OAuth2Constants.CODE) != null) {
+                    LOGGER.info("SSO login with an already authenticated session ({}): previous authentication replaced",
+                            current.getName());
+                    SecurityContextHolder.clearContext();
+                }
+                return super.attemptAuthentication(request, response);
+            }
+        };
         filter.setSessionAuthenticationStrategy(sessionAuthenticationStrategy());
         filter.setAuthenticationSuccessHandler(successHandler());
         filter.setRequiresAuthenticationRequestMatcher(
