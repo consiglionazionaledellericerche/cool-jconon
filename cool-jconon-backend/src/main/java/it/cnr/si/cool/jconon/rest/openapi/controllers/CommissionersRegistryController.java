@@ -49,6 +49,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -99,6 +100,8 @@ public class CommissionersRegistryController {
     private UserService userService;
     @Autowired
     private CacheRepository cacheRepository;
+    @Autowired
+    private it.cnr.si.cool.jconon.service.call.CallGroupService callGroupService;
     @Autowired
     private it.cnr.si.cool.jconon.repository.CommissionConfProperties commissionConfProperties;
     @Autowired
@@ -364,6 +367,67 @@ public class CommissionersRegistryController {
         result.put("email", rdp.getEmail());
         result.put("calls", calls);
         return ResponseEntity.ok(result);
+    }
+
+    @Operation(summary = "Toglie la persona dal gruppo RdP di un bando")
+    @DeleteMapping("/rdp/calls")
+    public ResponseEntity<Map<String, Object>> removeRdpFromCall(HttpServletRequest req, @RequestParam("username") String username,
+                                                                 @RequestParam("callId") String callId) {
+        checkConcorsi(req);
+        final Folder call = Optional.ofNullable(cmisService.getCurrentCMISSession(req).getObject(callId))
+                .filter(Folder.class::isInstance)
+                .map(Folder.class::cast)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
+        callGroupService.removeFromGroup(cmisService.getCurrentBindingSession(req),
+                callGroupService.groupName(call, JCONONPropertyIds.CALL_RDP), username);
+        LOGGER.info("RdP {} removed from call {} by {}", username, callId, cmisService.getCMISUserFromSession(req).getId());
+        return ResponseEntity.ok(Collections.singletonMap("removed", (Object) 1));
+    }
+
+    @Operation(summary = "Toglie la persona dai gruppi RdP di tutti i bandi",
+            description = "I gruppi RdP generici (GROUP_RDP_CONCORSO, gruppo RdP del gruppo concorsi) restano invariati.")
+    @DeleteMapping("/rdp")
+    public ResponseEntity<Map<String, Object>> removeRdpFromAllCalls(HttpServletRequest req, @RequestParam("username") String username) {
+        checkConcorsi(req);
+        final BindingSession bindingSession = cmisService.getCurrentBindingSession(req);
+        final CMISUser rdp;
+        try {
+            rdp = userService.loadUser(username, bindingSession);
+        } catch (Exception e) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+        }
+        // gruppi RdP dei bandi: tra i gruppi dell'utente, quelli indicati come jconon_call:rdp da un bando
+        // (come in rdpCalls); gli altri gruppi dell'utente (commissioni, CONCORSI, ...) non si toccano
+        final List<String> candidates = Optional.ofNullable(rdp.getGroups()).orElse(Collections.emptyList()).stream()
+                .map(CMISGroup::getGroup_name)
+                .filter(Objects::nonNull)
+                .filter(name -> name.startsWith(GROUP_PREFIX) && !RDP_GENERIC_GROUPS.contains(name))
+                .map(name -> name.substring(GROUP_PREFIX.length()))
+                .distinct()
+                .collect(Collectors.toList());
+        final Session session = cmisService.getCurrentCMISSession(req);
+        final Set<String> groups = new LinkedHashSet<>();
+        for (int i = 0; i < candidates.size(); i += IN_CHUNK) {
+            final List<String> chunk = candidates.subList(i, Math.min(i + IN_CHUNK, candidates.size()));
+            final Criteria criteria = CriteriaFactory.createCriteria(JCONONFolderType.JCONON_CALL.queryName());
+            criteria.addColumn(JCONONPropertyIds.CALL_RDP.value());
+            criteria.add(Restrictions.in(JCONONPropertyIds.CALL_RDP.value(), chunk.toArray()));
+            forEachResult(session, criteria, result -> Optional.ofNullable(result.<String>getPropertyValueById(JCONONPropertyIds.CALL_RDP.value()))
+                    .filter(name -> !name.isEmpty())
+                    .ifPresent(name -> groups.add(name.startsWith(GROUP_PREFIX) ? name : GROUP_PREFIX.concat(name))));
+        }
+        int removed = 0;
+        for (String group : groups) {
+            try {
+                callGroupService.removeFromGroup(bindingSession, group, rdp.getId());
+                removed++;
+            } catch (RuntimeException e) {
+                // gruppo di cui l'utente fa parte solo indirettamente, o non più esistente
+                LOGGER.warn("Unable to remove {} from {}", rdp.getId(), group, e);
+            }
+        }
+        LOGGER.info("RdP {} removed from {} groups by {}", rdp.getId(), removed, cmisService.getCMISUserFromSession(req).getId());
+        return ResponseEntity.ok(Collections.singletonMap("removed", (Object) removed));
     }
 
     /* ------------------------------------------------------------------ */

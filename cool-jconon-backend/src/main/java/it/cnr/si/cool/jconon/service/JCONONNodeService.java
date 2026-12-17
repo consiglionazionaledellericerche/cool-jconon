@@ -39,8 +39,11 @@ import java.util.stream.Stream;
 @Service
 @Primary
 public class JCONONNodeService extends NodeService {
+    private static final org.slf4j.Logger LOGGER = org.slf4j.LoggerFactory.getLogger(JCONONNodeService.class);
     @Autowired
     private CallService callService;
+    @Autowired
+    private it.cnr.si.cool.jconon.service.call.CallGroupService callGroupService;
     @Autowired
     private CMISService service;
 
@@ -79,6 +82,12 @@ public class JCONONNodeService extends NodeService {
                                 HashMap::putAll
                         )
                 );
+                // con la graduatoria pubblicata la commissione ha concluso: i componenti non accedono più al bando
+                try {
+                    callGroupService.disableCommission(folder);
+                } catch (RuntimeException e) {
+                    LOGGER.error("Unable to disable the commission of call {}", folder.getId(), e);
+                }
             });
         } else if (doc.getDocumentType().getId().equalsIgnoreCase(JCONONDocumentType.JCONON_ATTACHMENT_CALL_RECRUITMENT_PROVISION.value())) {
             final Optional<Folder> call = doc.getParents()
