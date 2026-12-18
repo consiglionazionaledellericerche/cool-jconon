@@ -23,7 +23,7 @@ source_parsers = {
 }
 
 project = 'Selezioni on-line'
-release = '6.0.12'
+release = '6.0.13'
 author = u'Consiglio Nazionale delle Ricerche'
 
 show_authors = True
