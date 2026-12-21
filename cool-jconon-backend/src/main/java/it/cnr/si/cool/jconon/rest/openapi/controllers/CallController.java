@@ -62,6 +62,8 @@ import java.util.stream.Collectors;
 @Validated
 public class CallController {
     private static final Logger LOGGER = LoggerFactory.getLogger(CallController.class);
+    /** Bandi restituiti dall'autocompletamento quando non viene indicato offset. */
+    private static final int SELECT2_DEFAULT_ITEMS = 20;
     @Autowired
     private CMISService cmisService;
     @Autowired
@@ -86,8 +88,13 @@ public class CallController {
     @ApiResponse(responseCode = "200", description = "Select2 data")
     @GetMapping(ApiRoutes.SELECT2)
     public ResponseEntity<Map<String, Object>> select2(HttpServletRequest req,
-                                                       @Parameter(description = "Filtro testo") @RequestParam(value = "filter", required = false) String filter) {
-        return ResponseEntity.ok().body(callService.findCalls(cmisService.getCurrentCMISSession(req), CallParamsDTO.builder().build().setCallCode(filter)));
+                                                       @Parameter(description = "Filtro testo") @RequestParam(value = "filter", required = false) String filter,
+                                                       @Parameter(description = "Tipo di bando (facoltativo)") @RequestParam(value = "type", required = false) String type,
+                                                       @Parameter(description = "Numero massimo di bandi restituiti (default 20, massimo 100)")
+                                                       @RequestParam(value = "offset", required = false) Integer offset) {
+        final int maxItems = Math.max(1, Math.min(Optional.ofNullable(offset).orElse(SELECT2_DEFAULT_ITEMS), 100));
+        return ResponseEntity.ok().body(callService.findCalls(cmisService.getCurrentCMISSession(req),
+                CallParamsDTO.builder().build().setCallCode(filter).setType(type).setPage(0).setOffset(maxItems)));
     }
 
     @Operation(summary = "Elenco comuni", description = "Restituisce un elenco dei comuni filtrati")

@@ -44,6 +44,7 @@ import it.cnr.si.cool.jconon.service.application.ApplicationService;
 import it.cnr.si.cool.jconon.cmis.model.JCONONFolderType;
 import it.cnr.si.cool.jconon.util.JcononGroups;
 import it.cnr.si.cool.jconon.service.call.CallService;
+import it.cnr.si.cool.jconon.service.call.CallTemplateService;
 import it.cnr.si.cool.jconon.util.Utility;
 import lombok.Data;
 import org.apache.chemistry.opencmis.client.api.CmisObject;
@@ -97,6 +98,8 @@ public class ManageCallController {
     @Autowired
     private CallService callService;
     @Autowired
+    private CallTemplateService callTemplateService;
+    @Autowired
     private NodeMetadataService nodeMetadataService;
     @Autowired
     private CompetitionFolderService competitionService;
@@ -126,6 +129,9 @@ public class ManageCallController {
                                                        @RequestParam("publish") Boolean publish,
                                                        @CookieValue(value = "__lang", required = false) String lang) {
         final Session session = cmisService.getCurrentCMISSession(req);
+        if (Boolean.TRUE.equals(publish) && callTemplateService.templatesFolderId().equals(folder(session, id).getParentId())) {
+            throw new ClientMessageException("Un modello di bando non si pubblica: crea un nuovo bando dal modello");
+        }
         final Folder call = callService.publish(session, cmisService.getCurrentBindingSession(req),
                 currentUser(req).getId(), id, publish, Utility.getContextURL(req), I18nService.getLocale(req, lang));
         final Map<String, Object> result = new HashMap<>();
