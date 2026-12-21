@@ -42,6 +42,7 @@ import it.cnr.si.cool.jconon.rest.openapi.utils.ApiRoutes;
 import it.cnr.si.cool.jconon.service.cache.CompetitionFolderService;
 import it.cnr.si.cool.jconon.service.application.ApplicationService;
 import it.cnr.si.cool.jconon.cmis.model.JCONONFolderType;
+import it.cnr.si.cool.jconon.util.JcononGroups;
 import it.cnr.si.cool.jconon.service.call.CallService;
 import it.cnr.si.cool.jconon.util.Utility;
 import lombok.Data;
@@ -445,7 +446,7 @@ public class ManageCallController {
     @Operation(summary = "Membri del gruppo RdP del bando")
     @GetMapping("/{id}/rdp")
     public ResponseEntity<JsonNode> rdp(HttpServletRequest req, @PathVariable String id) {
-        final Folder call = checkManager(req, id);
+        final Folder call = checkRdpManager(req, id, true);
         return ResponseEntity.ok(webScriptClient.get(cmisService.getCurrentBindingSession(req), "cnr/groups/children",
                 Collections.singletonMap("fullName", Collections.singletonList(groupName(call, JCONONPropertyIds.CALL_RDP)))));
     }
@@ -453,7 +454,7 @@ public class ManageCallController {
     @Operation(summary = "Aggiunge un utente o gruppo al gruppo RdP del bando")
     @PostMapping("/{id}/rdp")
     public ResponseEntity<Void> addRdp(HttpServletRequest req, @PathVariable String id, @RequestParam("authority") String authority) {
-        final Folder call = checkConcorsiOnCall(req, id);
+        final Folder call = checkRdpManager(req, id, false);
         groupService.addAuthority(cmisService.getCurrentBindingSession(req), groupName(call, JCONONPropertyIds.CALL_RDP), authority);
         return ResponseEntity.ok().build();
     }
@@ -461,7 +462,8 @@ public class ManageCallController {
     @Operation(summary = "Rimuove un utente o gruppo dal gruppo RdP del bando")
     @DeleteMapping("/{id}/rdp")
     public ResponseEntity<Void> removeRdp(HttpServletRequest req, @PathVariable String id, @RequestParam("authority") String authority) {
-        final Folder call = checkConcorsiOnCall(req, id);
+        final Folder call = checkRdpManager(req, id, false);
+        checkRemovableRdp(currentUser(req), authority);
         removeFromGroup(cmisService.getCurrentBindingSession(req), groupName(call, JCONONPropertyIds.CALL_RDP), authority);
         return ResponseEntity.ok().build();
     }
@@ -667,6 +669,42 @@ public class ManageCallController {
     private Folder checkConcorsiOnCall(HttpServletRequest req, String id) {
         checkConcorsi(req);
         return folder(cmisService.getCurrentCMISSession(req), id);
+    }
+
+    /**
+     * Gruppo RdP del bando: lo gestiscono amministratori, gruppo CONCORSI, il creatore del bando e, per borse di
+     * studio e tempi determinati PNRR, i rispettivi gestori. Sono le autorità che alla creazione ricevono FullControl
+     * sul nodo del gruppo (CallService.creaGruppoRdP); le operazioni si fanno con la sessione dell'utente, quindi i
+     * permessi del gruppo restano l'ultima verifica. In lettura sono ammessi anche gli RdP del bando.
+     */
+    private Folder checkRdpManager(HttpServletRequest req, String id, boolean readOnly) {
+        final CMISUser user = currentUser(req);
+        final Folder call = folder(cmisService.getCurrentCMISSession(req), id);
+        if (isConcorsi(user) || user.getId().equals(call.getPropertyValue(PropertyIds.CREATED_BY))
+                || isTypeManager(user, call) || (readOnly && callService.isMemberOfRDPGroup(user, call))) {
+            return call;
+        }
+        throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+    }
+
+    /**
+     * Il gruppo GESTORI_BORSE_DI_STUDIO, inserito d'ufficio negli RdP delle borse di studio, lo tolgono solo
+     * amministratori, gruppo CONCORSI e i membri del gruppo stesso (come GROUPInterceptor del frontend legacy).
+     */
+    private void checkRemovableRdp(CMISUser user, String authority) {
+        if (JcononGroups.GESTORI_BORSE_DI_STUDIO.group().equalsIgnoreCase(authority)
+                && !isConcorsi(user) && !callService.isMemberOfJcononGroup(user, JcononGroups.GESTORI_BORSE_DI_STUDIO)) {
+            throw new ClientMessageException("Non si hanno i permessi necessari per rimuovere il gruppo dei gestori delle borse di studio");
+        }
+    }
+
+    /** Gestori della tipologia di bando (borse di studio, tempi determinati PNRR). */
+    private boolean isTypeManager(CMISUser user, Folder call) {
+        final String type = call.getType().getId();
+        final String group = JCONONFolderType.JCONON_CALL_BSTD.value().equalsIgnoreCase(type) ? JcononGroups.GESTORI_BORSE_DI_STUDIO.group()
+                : JCONONFolderType.JCONON_CALL_TDET_PNRR.value().equalsIgnoreCase(type) ? JcononGroups.GESTORI_TDET_PNRR.group() : null;
+        return group != null && Optional.ofNullable(user.getGroups()).orElse(Collections.emptyList()).stream()
+                .anyMatch(g -> group.equals(g.getGroup_name()));
     }
 
     /**
