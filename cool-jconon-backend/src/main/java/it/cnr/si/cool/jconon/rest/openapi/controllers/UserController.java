@@ -55,8 +55,8 @@ public class UserController {
      * recupero password puntano al frontend da cui arriva la richiesta (Origin) se è tra questi.
      * Vuoto: come prima, i link puntano al backend (frontend legacy).
      */
-    @Value("${frontend.urls:}")
-    private String frontendUrls;
+    @Autowired
+    private it.cnr.si.cool.jconon.rest.openapi.utils.FrontendUrlResolver frontendUrlResolver;
     /** Pagina esterna (ACE) per l'assegnazione dei ruoli, come la voce "Assegnazione ruoli" del legacy. */
     @Value("${page.external.role.manager:}")
     private String urlRoleManager;
@@ -276,72 +276,10 @@ public class UserController {
         return ResponseEntity.status(status).body(Collections.singletonMap("message", (Object) message));
     }
 
-    /**
-     * Indirizzo da usare nei link delle mail: il frontend da cui arriva la richiesta (Origin, o Referer).
-     * Con frontend.urls configurato vale solo se è tra quelli (altrimenti il primo dell'elenco); senza
-     * configurazione vale se è sullo stesso dominio del backend (es. *.cnr.it) o è localhost, così una richiesta
-     * con un'origine qualsiasi non può far inviare mail del CNR con link a siti esterni. Altrimenti il backend.
-     */
+    /** Indirizzo da usare nei link delle mail (vedi FrontendUrlResolver). */
     String frontendUrl(HttpServletRequest req) {
-        final String backend = getUrl(req);
-        final String origin = Optional.ofNullable(req.getHeader(HttpHeaders.ORIGIN))
-                .filter(o -> !o.isEmpty() && !"null".equals(o))
-                .orElseGet(() -> Optional.ofNullable(req.getHeader(HttpHeaders.REFERER))
-                        .map(referer -> referer.replaceAll("^(https?://[^/]+).*$", "$1"))
-                        .orElse(null));
-        final List<String> allowed = new ArrayList<>();
-        for (String url : frontendUrls.split(",")) {
-            if (!url.trim().isEmpty()) {
-                allowed.add(url.trim().replaceAll("/+$", ""));
-            }
-        }
-        if (!allowed.isEmpty()) {
-            if (origin != null) {
-                for (String url : allowed) {
-                    if (url.startsWith(origin.replaceAll("/+$", ""))) {
-                        return url;
-                    }
-                }
-            }
-            return allowed.get(0);
-        }
-        if (origin != null && origin.matches("^https?://[^/]+$") && sameDomain(host(origin), host(backend))) {
-            return origin;
-        }
-        return backend;
+        return frontendUrlResolver.resolve(req);
     }
-
-    private static String host(String url) {
-        try {
-            return Optional.ofNullable(java.net.URI.create(url).getHost()).orElse("").toLowerCase(Locale.ROOT);
-        } catch (IllegalArgumentException e) {
-            return "";
-        }
-    }
-
-    /** Stesso dominio (ultimi due livelli, es. cnr.it) oppure entrambi locali. */
-    private static boolean sameDomain(String a, String b) {
-        if (a.isEmpty() || b.isEmpty()) {
-            return false;
-        }
-        final List<String> local = Arrays.asList("localhost", "127.0.0.1", "::1", "[::1]");
-        if (local.contains(a)) {
-            return local.contains(b);
-        }
-        return domain(a).equals(domain(b));
-    }
-
-    private static String domain(String host) {
-        final String[] parts = host.split("\\.");
-        return parts.length <= 2 ? host : parts[parts.length - 2] + "." + parts[parts.length - 1];
-    }
-
-    static String getUrl(HttpServletRequest req) {
-        return req.getScheme() + "://" +
-                Optional.ofNullable(req.getHeader("Host")).orElseGet(() -> req.getServerName() + ":"
-                        + req.getServerPort()) + req.getContextPath();
-    }
-
 
     private Cookie getCookie(String ticket, boolean secure) {
         int maxAge = ticket == null ? 0 : 3600;

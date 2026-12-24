@@ -64,6 +64,9 @@ public class CallController {
     private static final Logger LOGGER = LoggerFactory.getLogger(CallController.class);
     /** Bandi restituiti dall'autocompletamento quando non viene indicato offset. */
     private static final int SELECT2_DEFAULT_ITEMS = 20;
+    /** Indirizzo per i link delle mail: il frontend della richiesta solo se verificato (vedi FrontendUrlResolver). */
+    @Autowired
+    private it.cnr.si.cool.jconon.rest.openapi.utils.FrontendUrlResolver frontendUrlResolver;
     @Autowired
     private CMISService cmisService;
     @Autowired
@@ -120,7 +123,6 @@ public class CallController {
     @PutMapping(ApiRoutes.UPDATE)
     public ResponseEntity<Map<String, ?>> saveCall(
             HttpServletRequest req,
-            @RequestHeader(value = HttpHeaders.ORIGIN) final String origin,
             @io.swagger.v3.oas.annotations.parameters.RequestBody(
                     description = "Mappa delle proprietà del bando",
                     required = true
@@ -138,7 +140,7 @@ public class CallController {
                         callService.save(
                                 session,
                                 cmisService.getCurrentBindingSession(req),
-                                origin,
+                                frontendUrlResolver.resolve(req),
                                 req.getLocale(),
                                 cmisService.getCMISUserFromSession(req).getId(),
                                 properties,

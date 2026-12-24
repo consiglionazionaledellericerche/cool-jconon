@@ -217,6 +217,8 @@ public class CallService {
     private it.cnr.si.firmadigitale.firma.arss.ArubaSignServiceClient arubaFirmaDigitaleSignServiceClient;
     @Value("${firma.alfresco:false}")
     private Boolean firmaAlfresco;
+    @Autowired
+    private it.cnr.si.cool.jconon.rest.openapi.utils.FrontendUrlResolver frontendUrlResolver;
 
     @Autowired
     @Lazy
@@ -314,7 +316,7 @@ public class CallService {
             if (dataFineDomande == null)
                 continue;
             if (dataFineDomande.before(dataLimite) && dataFineDomande.after(Calendar.getInstance())) {
-                sollecitaApplication(cmisSession, call, dataFineDomande);
+                sollecitaApplication(cmisSession, call, dataFineDomande, frontendUrlResolver.configuredUrl().orElse(null));
             }
         }
     }
@@ -324,6 +326,14 @@ public class CallService {
      * del bando): stessa email e notifica push del sollecito automatico. Restituisce quante email sono partite.
      */
     public int sollecitaApplication(Session cmisSession, String callId) {
+        return sollecitaApplication(cmisSession, callId, null);
+    }
+
+    /**
+     * Come sopra, con l'indirizzo del frontend per i link della mail (già verificato dal chiamante, vedi
+     * FrontendUrlResolver); se null si usa frontend.urls, se manca anche quello la mail parte senza link.
+     */
+    public int sollecitaApplication(Session cmisSession, String callId, String frontendUrl) {
         Criteria criteria = CriteriaFactory.createCriteria(JCONONFolderType.JCONON_CALL.queryName());
         criteria.add(Restrictions.eq(PropertyIds.OBJECT_ID, callId));
         for (QueryResult call : criteria.executeQuery(cmisSession, false, cmisSession.getDefaultContext()).getPage(1)) {
@@ -331,13 +341,14 @@ public class CallService {
             if (dataFineDomande == null || !dataFineDomande.after(Calendar.getInstance())) {
                 throw new ClientMessageException("Il bando è scaduto: il promemoria si invia solo per i bandi aperti");
             }
-            return sollecitaApplication(cmisSession, call, dataFineDomande);
+            return sollecitaApplication(cmisSession, call, dataFineDomande,
+                    Optional.ofNullable(frontendUrl).orElseGet(() -> frontendUrlResolver.configuredUrl().orElse(null)));
         }
         throw new ClientMessageException("Bando non trovato");
     }
 
     /** Email e notifica push di promemoria ai candidati con domanda in bozza del bando; restituisce quante email sono partite. */
-    private int sollecitaApplication(Session cmisSession, QueryResult call, Calendar dataFineDomande) {
+    private int sollecitaApplication(Session cmisSession, QueryResult call, Calendar dataFineDomande, String frontendUrl) {
         int sent = 0;
         Criteria criteriaDomande = CriteriaFactory.createCriteria(JCONONFolderType.JCONON_APPLICATION.queryName());
         criteriaDomande.addColumn(JCONONPropertyIds.APPLICATION_USER.value());
@@ -368,11 +379,15 @@ public class CallService {
                                 i18NService.getLabel("subject-info", Locale.ITALY) +
                                         i18NService.getLabel("subject-reminder-domanda", Locale.ITALY,
                                                 call.getPropertyById(JCONONPropertyIds.CALL_CODICE.value()).getFirstValue(),
-                                                removeHtmlFromString((String) call.getPropertyById(JCONONPropertyIds.CALL_DESCRIZIONE.value()).getFirstValue())));
+                                                removeHtmlFromString((String) call.getPropertyById(JCONONPropertyIds.CALL_DESCRIZIONE.value()).getFirstValue()),
+                                                new SimpleDateFormat("dd/MM/yyyy", Locale.ITALY).format(dataFineDomande.getTime())));
                         Map<String, Object> templateModel = new HashMap<String, Object>();
                         templateModel.put("call", call);
                         templateModel.put("folder", application);
                         templateModel.put("message", context.getBean("messageMethod", Locale.ITALY));
+                        // link alla domanda, al bando, a "Le mie domande" e all'HelpDesk (vuoto se frontend.urls non è configurato)
+                        templateModel.put("frontendUrl", frontendUrl);
+                        templateModel.put("callId", call.getPropertyById(PropertyIds.OBJECT_ID).getFirstValue());
                         String body = Util.processTemplate(templateModel, "/pages/call/call.reminder.application.html.ftl");
                         message.setBody(body);
                         mailService.send(message);

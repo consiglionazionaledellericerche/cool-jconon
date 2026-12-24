@@ -52,6 +52,9 @@ import java.util.Optional;
 @Tag(name = "Application", description = "Gestione delle domande di concorso")
 public class ApplicationController {
     private static final Logger LOGGER = LoggerFactory.getLogger(ApplicationController.class);
+    /** Indirizzo per i link delle mail: il frontend della richiesta solo se verificato (vedi FrontendUrlResolver). */
+    @Autowired
+    private it.cnr.si.cool.jconon.rest.openapi.utils.FrontendUrlResolver frontendUrlResolver;
     @Autowired
     private CMISService cmisService;
     @Autowired
@@ -86,7 +89,6 @@ public class ApplicationController {
     @PostMapping("/save")
     public ResponseEntity<Map<String, ?>> saveApplication(
             HttpServletRequest req,
-            @RequestHeader(value = HttpHeaders.ORIGIN) final String origin,
             @RequestBody Map<String, ?> prop
     ) throws ParseException {
         Session session = cmisService.getCurrentCMISSession(req);
@@ -99,7 +101,7 @@ public class ApplicationController {
                 CMISUtil.convertToProperties(
                         applicationService.save(
                                 session,
-                                origin,
+                                frontendUrlResolver.resolve(req),
                                 req.getLocale(),
                                 cmisService.getCMISUserFromSession(req).getId(),
                                 properties,
@@ -112,7 +114,6 @@ public class ApplicationController {
     @PostMapping("/send")
     public ResponseEntity<Map<String, ?>> sendApplication(
             HttpServletRequest req,
-            @RequestHeader(value = HttpHeaders.ORIGIN) final String origin,
             @RequestBody Map<String, ?> prop
     ) throws ParseException {
         Session session = cmisService.getCurrentCMISSession(req);
@@ -127,7 +128,7 @@ public class ApplicationController {
                             .filter(String.class::isInstance)
                             .map(String.class::cast)
                             .orElseThrow(() -> new ClientMessageException("Application Id not found on request params")),
-                    origin,
+                    frontendUrlResolver.resolve(req),
                     req.getLocale(),
                     cmisService.getCMISUserFromSession(req).getId(),
                     properties,
@@ -142,12 +143,11 @@ public class ApplicationController {
     @DeleteMapping("/delete")
     public ResponseEntity<Map<String, ?>> delete(
             HttpServletRequest req,
-            @RequestHeader(value = HttpHeaders.ORIGIN) final String origin,
             @RequestParam String objectId
     ) {
         Session session = cmisService.getCurrentCMISSession(req);
         try {
-            applicationService.delete(session, origin, objectId);
+            applicationService.delete(session, frontendUrlResolver.resolve(req), objectId);
         } catch (ClientMessageException _ex) {
             return ResponseEntity.badRequest().body(Collections.singletonMap("error", _ex.getMessage()));
         }
@@ -157,12 +157,11 @@ public class ApplicationController {
     @PostMapping("/reopen")
     public ResponseEntity<Map<String, ?>> reopen(
             HttpServletRequest req,
-            @RequestHeader(value = HttpHeaders.ORIGIN) final String origin,
             @RequestParam String objectId
     ) {
         Session session = cmisService.getCurrentCMISSession(req);
         try {
-            applicationService.reopenApplication(session, objectId, origin, req.getLocale(), cmisService.getCMISUserFromSession(req).getId());
+            applicationService.reopenApplication(session, objectId, frontendUrlResolver.resolve(req), req.getLocale(), cmisService.getCMISUserFromSession(req).getId());
         } catch (ClientMessageException _ex) {
             return ResponseEntity.badRequest().body(Collections.singletonMap("error", _ex.getMessage()));
         }
@@ -172,12 +171,11 @@ public class ApplicationController {
     @PostMapping("/print")
     public ResponseEntity<Map<String, ?>> print(
             HttpServletRequest req,
-            @RequestHeader(value = HttpHeaders.ORIGIN) final String origin,
             @RequestParam String objectId
     ) {
         Session session = cmisService.getCurrentCMISSession(req);
         try {
-            applicationService.print(session, objectId, origin, cmisService.getCMISUserFromSession(req).getId(), req.getLocale());
+            applicationService.print(session, objectId, frontendUrlResolver.resolve(req), cmisService.getCMISUserFromSession(req).getId(), req.getLocale());
         } catch (ClientMessageException _ex) {
             return ResponseEntity.badRequest().body(Collections.singletonMap("error", _ex.getMessage()));
         }

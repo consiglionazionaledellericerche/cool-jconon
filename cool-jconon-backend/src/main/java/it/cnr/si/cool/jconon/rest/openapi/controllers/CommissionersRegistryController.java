@@ -93,6 +93,8 @@ public class CommissionersRegistryController {
     private static final String VIDEO_GENDER = "whatch_video_gender";
 
     @Autowired
+    private it.cnr.si.cool.jconon.rest.openapi.utils.FrontendUrlResolver frontendUrlResolver;
+    @Autowired
     private CMISService cmisService;
     @Autowired
     private CallService callService;
@@ -438,27 +440,12 @@ public class CommissionersRegistryController {
             .comparing((Map<String, Object> call) -> (Long) call.get("dataFine"), Comparator.nullsLast(Comparator.reverseOrder()))
             .thenComparing(call -> String.valueOf(call.get("codice")));
 
-    /** Indirizzo del frontend che ha fatto la richiesta (Origin, oppure l'origine del Referer), per il link nell'email. */
+    /**
+     * Indirizzo del frontend per i link nelle email, solo se verificato (vedi FrontendUrlResolver);
+     * null se non è affidabile: il link punta allora al contenuto sul backend.
+     */
     private String frontendURL(HttpServletRequest req) {
-        String candidate = Optional.ofNullable(req.getHeader("Origin"))
-                .filter(origin -> !origin.isEmpty() && !"null".equals(origin))
-                .orElse(null);
-        if (candidate == null) {
-            final String referer = req.getHeader("Referer");
-            if (referer != null) {
-                try {
-                    final java.net.URI uri = java.net.URI.create(referer);
-                    if (uri.getScheme() != null && uri.getAuthority() != null) {
-                        candidate = uri.getScheme() + "://" + uri.getAuthority();
-                    }
-                } catch (IllegalArgumentException e) {
-                    candidate = null;
-                }
-            }
-        }
-        return Optional.ofNullable(candidate)
-                .filter(url -> url.matches("https?://[A-Za-z0-9.\\-]+(:\\d+)?"))
-                .orElse(null);
+        return frontendUrlResolver.verified(req).orElse(null);
     }
 
     private void checkConcorsi(HttpServletRequest req) {

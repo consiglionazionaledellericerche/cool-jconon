@@ -35,10 +35,12 @@ import it.cnr.cool.util.CMISUtil;
 import it.cnr.cool.web.scripts.exception.ClientMessageException;
 import it.cnr.si.cool.jconon.cmis.model.JCONONDocumentType;
 import it.cnr.si.cool.jconon.cmis.model.JCONONPropertyIds;
+import it.cnr.si.cool.jconon.cmis.model.JCONONPolicyType;
 import it.cnr.si.cool.jconon.repository.CommissionConfProperties;
 import it.cnr.si.cool.jconon.repository.CommonRepository;
 import it.cnr.si.cool.jconon.rest.openapi.utils.AlfrescoWebScriptClient;
 import it.cnr.si.cool.jconon.rest.openapi.utils.ApiRoutes;
+import it.cnr.si.cool.jconon.rest.openapi.utils.FrontendUrlResolver;
 import it.cnr.si.cool.jconon.service.cache.CompetitionFolderService;
 import it.cnr.si.cool.jconon.service.application.ApplicationService;
 import it.cnr.si.cool.jconon.cmis.model.JCONONFolderType;
@@ -46,6 +48,9 @@ import it.cnr.si.cool.jconon.util.JcononGroups;
 import it.cnr.si.cool.jconon.service.call.CallService;
 import it.cnr.si.cool.jconon.service.call.CallTemplateService;
 import it.cnr.si.cool.jconon.util.Utility;
+import it.cnr.si.opencmis.criteria.Criteria;
+import it.cnr.si.opencmis.criteria.CriteriaFactory;
+import it.cnr.si.opencmis.criteria.restrictions.Restrictions;
 import lombok.Data;
 import org.apache.chemistry.opencmis.client.api.CmisObject;
 import org.apache.chemistry.opencmis.client.api.Document;
@@ -93,6 +98,8 @@ public class ManageCallController {
     private static final String VIDEO_GENDER = "whatch_video_gender";
     private static final String VIDEO_GENDER_PROPERTY = "jconon_commissione:whatch_video_gender";
 
+    @Autowired
+    private FrontendUrlResolver frontendUrlResolver;
     @Autowired
     private CMISService cmisService;
     @Autowired
@@ -222,14 +229,12 @@ public class ManageCallController {
     /* Protocollazione delle domande (solo amministratori)                   */
     /* ------------------------------------------------------------------ */
 
-    private static final String PROTOCOL_ASPECT = "P:jconon_protocollo:common";
-
     @Operation(summary = "Stato della protocollazione delle domande del bando (solo amministratori)")
     @GetMapping("/{id}/protocol")
     public ResponseEntity<Map<String, Object>> protocolStatus(HttpServletRequest req, @PathVariable String id) {
         checkAdmin(req);
         final Session session = cmisService.getCurrentCMISSession(req);
-        return ResponseEntity.ok(protocolStatus((Folder) session.getObject(id)));
+        return ResponseEntity.ok(protocolStatus(session, (Folder) session.getObject(id)));
     }
 
     @Operation(summary = "Protocolla le domande inviate del bando scaduto non ancora protocollate (solo amministratori)",
@@ -240,37 +245,61 @@ public class ManageCallController {
         checkAdmin(req);
         final Session session = cmisService.getCurrentCMISSession(req);
         final Folder call = (Folder) session.getObject(id);
-        final Map<String, Object> before = protocolStatus(call);
+        final Map<String, Object> before = protocolStatus(session, call);
         if (!Boolean.TRUE.equals(before.get("expired"))) {
             throw new ClientMessageException("Le domande si protocollano solo dopo la scadenza del bando");
         }
         LOGGER.info("Protocollazione delle domande del bando {} richiesta da {}", call.getName(), currentUser(req).getId());
-        callService.protocolApplication(session, call);
+        // macro-bando: le domande stanno nei bandi figli, ognuno con la propria protocollazione
+        // (solo i bandi già scaduti: un figlio con una scadenza diversa si protocolla dopo la sua)
+        for (Folder each : callAndChildren(session, call)) {
+            final Calendar eachDeadline = each.getPropertyValue(JCONONPropertyIds.CALL_DATA_FINE_INVIO_DOMANDE.value());
+            if (eachDeadline != null && eachDeadline.before(Calendar.getInstance())) {
+                callService.protocolApplication(session, each);
+            }
+        }
         final Folder refreshed = (Folder) session.getObject(id);
         refreshed.refresh();
-        final Map<String, Object> after = protocolStatus(refreshed);
+        final Map<String, Object> after = protocolStatus(session, refreshed);
         after.put("protocolledNow", ((Number) after.get("protocolled")).longValue() - ((Number) before.get("protocolled")).longValue());
         return ResponseEntity.ok(after);
     }
 
-    /** Domande inviate del bando (figlie dirette, come in protocolApplication) e quante sono già protocollate. */
-    private Map<String, Object> protocolStatus(Folder call) {
-        final List<Folder> confirmed = StreamSupport.stream(call.getChildren().spliterator(), false)
-                .filter(Folder.class::isInstance)
-                .map(Folder.class::cast)
-                .filter(folder -> folder.getType().getId().equals(JCONONFolderType.JCONON_APPLICATION.value()))
-                .filter(folder -> ApplicationService.StatoDomanda.CONFERMATA.getValue().equals(
-                        folder.getPropertyValue(JCONONPropertyIds.APPLICATION_STATO_DOMANDA.value())))
-                .collect(Collectors.toList());
-        final long protocolled = confirmed.stream()
-                .filter(folder -> Optional.ofNullable(folder.getSecondaryTypes()).orElse(Collections.emptyList()).stream()
-                        .anyMatch(type -> PROTOCOL_ASPECT.equals(type.getId())))
-                .count();
+    /** Il bando e i bandi figli (macro-bando), cercati con IN_TREE. */
+    private List<Folder> callAndChildren(Session session, Folder call) {
+        final List<Folder> calls = new ArrayList<>(Collections.singletonList(call));
+        final Criteria criteria = CriteriaFactory.createCriteria(JCONONFolderType.JCONON_CALL.queryName());
+        criteria.addColumn(PropertyIds.OBJECT_ID);
+        criteria.add(Restrictions.inTree(call.getId()));
+        for (QueryResult child : criteria.executeQuery(session, false, session.getDefaultContext()).getPage(Integer.MAX_VALUE)) {
+            calls.add((Folder) session.getObject(child.<String>getPropertyValueById(PropertyIds.OBJECT_ID)));
+        }
+        return calls;
+    }
+
+    /** Numero di domande nello stato indicato del bando e dei bandi figli (IN_TREE); se protocolled, solo quelle protocollate. */
+    private long countApplications(Session session, Folder call, String statoDomanda, boolean protocolled) {
+        final Criteria criteria = CriteriaFactory.createCriteria(JCONONFolderType.JCONON_APPLICATION.queryName(), "root");
+        criteria.addColumn(PropertyIds.OBJECT_ID);
+        criteria.add(Restrictions.inTree(call.getId()));
+        criteria.add(Restrictions.eq(JCONONPropertyIds.APPLICATION_STATO_DOMANDA.value(), statoDomanda));
+        if (protocolled) {
+            final Criteria protocol = criteria.createCriteria(JCONONPolicyType.JCONON_PROTOCOLLO.queryName(), "prot");
+            protocol.addJoinCriterion(Restrictions.eqProperty(criteria.prefix(PropertyIds.OBJECT_ID), protocol.prefix(PropertyIds.OBJECT_ID)));
+        }
+        return criteria.executeQuery(session, false, session.getDefaultContext()).getTotalNumItems();
+    }
+
+    /** Domande inviate del bando (e dei bandi figli per un macro-bando) e quante sono già protocollate. */
+    private Map<String, Object> protocolStatus(Session session, Folder call) {
+        final String confermata = ApplicationService.StatoDomanda.CONFERMATA.getValue();
+        final long confirmed = countApplications(session, call, confermata, false);
+        final long protocolled = countApplications(session, call, confermata, true);
         final Calendar deadline = call.getPropertyValue(JCONONPropertyIds.CALL_DATA_FINE_INVIO_DOMANDE.value());
         final Map<String, Object> result = new HashMap<>();
-        result.put("confirmed", confirmed.size());
+        result.put("confirmed", confirmed);
         result.put("protocolled", protocolled);
-        result.put("toProtocol", confirmed.size() - protocolled);
+        result.put("toProtocol", confirmed - protocolled);
         result.put("deadline", deadline == null ? null : deadline.getTime());
         result.put("expired", deadline != null && deadline.before(Calendar.getInstance()));
         return result;
@@ -286,13 +315,7 @@ public class ManageCallController {
         checkConcorsi(req);
         final Session session = cmisService.getCurrentCMISSession(req);
         final Folder call = (Folder) session.getObject(id);
-        final long drafts = StreamSupport.stream(call.getChildren().spliterator(), false)
-                .filter(Folder.class::isInstance)
-                .map(Folder.class::cast)
-                .filter(folder -> folder.getType().getId().equals(JCONONFolderType.JCONON_APPLICATION.value()))
-                .filter(folder -> ApplicationService.StatoDomanda.PROVVISORIA.getValue().equals(
-                        folder.getPropertyValue(JCONONPropertyIds.APPLICATION_STATO_DOMANDA.value())))
-                .count();
+        final long drafts = countApplications(session, call, ApplicationService.StatoDomanda.PROVVISORIA.getValue(), false);
         final Calendar deadline = call.getPropertyValue(JCONONPropertyIds.CALL_DATA_FINE_INVIO_DOMANDE.value());
         final Map<String, Object> result = new HashMap<>();
         result.put("drafts", drafts);
@@ -307,7 +330,22 @@ public class ManageCallController {
     public ResponseEntity<Map<String, Object>> draftReminder(HttpServletRequest req, @PathVariable String id) {
         checkConcorsi(req);
         LOGGER.info("Promemoria delle domande in bozza del bando {} richiesto da {}", id, currentUser(req).getId());
-        final int sent = callService.sollecitaApplication(cmisService.getCurrentCMISSession(req), id);
+        final Session session = cmisService.getCurrentCMISSession(req);
+        final Folder call = (Folder) session.getObject(id);
+        final Calendar deadline = call.getPropertyValue(JCONONPropertyIds.CALL_DATA_FINE_INVIO_DOMANDE.value());
+        if (deadline == null || !deadline.after(Calendar.getInstance())) {
+            throw new ClientMessageException("Il bando è scaduto: il promemoria si invia solo per i bandi aperti");
+        }
+        // link nella mail: il frontend da cui arriva la richiesta, solo se verificato (vedi FrontendUrlResolver)
+        final String frontendUrl = frontendUrlResolver.verified(req).orElse(null);
+        // macro-bando: promemoria per ciascun bando figlio ancora aperto
+        int sent = 0;
+        for (Folder each : callAndChildren(session, call)) {
+            final Calendar eachDeadline = each.getPropertyValue(JCONONPropertyIds.CALL_DATA_FINE_INVIO_DOMANDE.value());
+            if (eachDeadline != null && eachDeadline.after(Calendar.getInstance())) {
+                sent += callService.sollecitaApplication(session, each.getId(), frontendUrl);
+            }
+        }
         return ResponseEntity.ok(Collections.singletonMap("sent", sent));
     }
 
