@@ -610,6 +610,25 @@ public class CallService {
         return isBandoInCorso;
     }
 
+    /**
+     * Invio della domanda: bando iniziato e non scaduto da più dei minuti di tolleranza, concessi a chi sta
+     * completando la domanda alla scadenza.
+     */
+    public boolean isInvioConsentito(Folder call, int tolleranzaMinuti) {
+        final Calendar inizio = call.getPropertyValue(JCONONPropertyIds.CALL_DATA_INIZIO_INVIO_DOMANDE.value());
+        final Calendar fine = call.getPropertyValue(JCONONPropertyIds.CALL_DATA_FINE_INVIO_DOMANDE.value());
+        final Calendar adesso = new GregorianCalendar();
+        if (inizio == null || !inizio.before(adesso)) {
+            return false;
+        }
+        if (fine == null) {
+            return true;
+        }
+        final Calendar limite = (Calendar) fine.clone();
+        limite.add(Calendar.MINUTE, tolleranzaMinuti);
+        return adesso.before(limite);
+    }
+
     public boolean isBandoFuturo(Folder call) {
         return Optional.ofNullable(call.getPropertyValue(JCONONPropertyIds.CALL_DATA_INIZIO_INVIO_DOMANDE.value()))
                 .filter(Calendar.class::isInstance)

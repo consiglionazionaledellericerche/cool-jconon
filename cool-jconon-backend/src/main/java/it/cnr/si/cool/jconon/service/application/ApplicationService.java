@@ -168,6 +168,10 @@ public class ApplicationService implements InitializingBean {
     @Value("${application.send.validate-bean}")
     private String[] validateBeans;
 
+    /** Minuti dopo la scadenza del bando entro cui il candidato può ancora inviare la domanda. */
+    @Value("${application.send.tolerance.minutes:10}")
+    private int sendToleranceMinutes;
+
     public Folder getMacroCall(Session cmisSession, Folder call) {
         Folder currCall = (Folder) cmisSession.getObject(call.getId());
         while (currCall != null &&
@@ -954,6 +958,10 @@ public class ApplicationService implements InitializingBean {
         if (!currentUser.isAdmin() && isDomandaInviata(newApplication, applicationUser))
             throw new ClientMessageException(
                     "message.error.domanda.inviata.accesso");
+        if (!currentUser.isAdmin() && !callService.isInvioConsentito(call, sendToleranceMinutes)) {
+            LOGGER.warn("USER: {} try to send application {} out of the call period", userId, applicationSourceId);
+            throw new ClientMessageException("message.error.bando.scaduto");
+        }
         Arrays.asList(validateBeans).stream().forEach(s -> {
             context.getBean(s, ApplicationValidateSend.class).validate(call, newApplication);
         });
