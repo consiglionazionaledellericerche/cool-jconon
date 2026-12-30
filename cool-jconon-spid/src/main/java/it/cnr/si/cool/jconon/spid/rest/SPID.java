@@ -60,16 +60,24 @@ public class SPID {
     @Value("${cookie.secure}")
     private Boolean cookieSecure;
 
+    /** Con spid.enable=false il modulo è spento anche negli endpoint, non solo nella pagina di accesso. */
+    private void checkEnabled() {
+        if (!spidIntegrationService.isEnabled()) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+        }
+    }
+
     @GetMapping("/list")
     public ResponseEntity list() throws IOException {
+        checkEnabled();
         LOGGER.debug("Lista degli IDP SPID");
         return ResponseEntity.ok(spidIntegrationService.getListIdp());
     }
 
     @GetMapping("/idp")
     public ModelAndView idp(ModelMap model, HttpServletRequest req, @RequestParam("key") final String key) throws IOException {
-        final IdpEntry idpEntry = Optional.ofNullable(key)
-                .flatMap(s -> Optional.ofNullable(idpConfiguration.getSpidProperties().getIdp().get(s)))
+        checkEnabled();
+        final IdpEntry idpEntry = spidIntegrationService.findIdp(key)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "IdP key not found :" + Optional.ofNullable(key)));
         model.addAttribute("SAMLRequest", spidIntegrationService.encodeAndPrintAuthnRequest(
                 spidIntegrationService.buildAuthenticationRequest(idpEntry.getEntityId(), Optional.empty(), Optional.empty())
@@ -131,6 +139,7 @@ public class SPID {
                                     HttpServletRequest req,
                                     @RequestParam("RelayState") final String relayState,
                                     @RequestParam("SAMLResponse") final String samlResponse) throws URISyntaxException {
+        checkEnabled();
         final Optional<String> frontend = Optional.ofNullable(relayState)
                 .filter(s -> !s.isEmpty())
                 .map(s -> new String(Base64.decode(s), StandardCharsets.UTF_8))
@@ -150,7 +159,8 @@ public class SPID {
                     Optional.ofNullable(relayState)
                             .filter(s -> !s.isEmpty())
                             .map(s -> Base64.decode(s))
-                            .map(String::new)
+                            .map(bytes -> new String(bytes, StandardCharsets.UTF_8))
+                            .map(SPID::localPath)
                             .orElse("/")
             ));
         } catch (UnsupportedEncodingException e) {
@@ -187,6 +197,17 @@ public class SPID {
                 .map(String::trim)
                 .map(allowed -> allowed.replaceAll("/+$", ""))
                 .anyMatch(allowed -> !allowed.isEmpty() && allowed.equalsIgnoreCase(candidate));
+    }
+
+    /**
+     * Il RelayState arriva da fuori: si torna solo a un percorso di questa applicazione, mai a un altro sito
+     * (indirizzo assoluto, //sito, /\\sito o caratteri di controllo che il browser ignora).
+     */
+    static String localPath(String url) {
+        if (!url.startsWith("/") || url.chars().anyMatch(Character::isISOControl)) {
+            return "/";
+        }
+        return "/".concat(url.replaceAll("^[/\\\\]+", ""));
     }
 
     private static String frontendCallback(String frontend) {
