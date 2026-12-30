@@ -2968,6 +2968,24 @@ public class CallService {
         return index;
     }
 
+    /**
+     * La domanda deve trovarsi nel bando indicato o in un suo bando figlio: il ruolo dell'utente è verificato su quel
+     * bando e non vale per le domande degli altri.
+     *
+     * @param adminSession sessione amministrativa, per risalire ai bandi anche se l'utente non può leggerli
+     */
+    public void checkApplicationOfCall(Session adminSession, Folder call, Folder application) {
+        String parentId = application.getPropertyValue(PropertyIds.PARENT_ID);
+        while (parentId != null) {
+            if (parentId.equals(call.getId())) {
+                return;
+            }
+            parentId = adminSession.getObject(parentId).getPropertyValue(PropertyIds.PARENT_ID);
+        }
+        LOGGER.error("Application {} does not belong to call {}", application.getId(), call.getId());
+        throw new ClientMessageException("Non è possibile aggiornare i punteggi, la domanda non appartiene al bando!");
+    }
+
     public String impostaPunteggio(Folder call, Map<String, PropertyDefinition<?>> propertyDefinitions,
                                    Map<String, Object> properties, BigDecimal punteggio,
                                    String propertyCallPunteggio, String propertyCallPunteggioMin, String propertyCallPunteggioLimite,
@@ -3041,6 +3059,7 @@ public class CallService {
                             .filter(Folder.class::isInstance)
                             .map(Folder.class::cast)
                             .orElseThrow(() -> new ClientMessageException("Domanda non trovata alla riga:" + row.getRowNum()));
+                    checkApplicationOfCall(adminSession, callObject, domanda);
                     final Map<String, PropertyDefinition<?>> propertyDefinitions = session.getTypeDefinition("P:jconon_call:aspect_punteggi").getPropertyDefinitions();
                     Map<String, Object> properties = new HashMap<String, Object>();
 

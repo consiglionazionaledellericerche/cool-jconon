@@ -1967,6 +1967,8 @@ public class ApplicationService implements InitializingBean {
             LOGGER.error("USER: {} try to set punteggi for application {}", userId, applicationId);
             throw new ClientMessageException("Non è possibile aggiornare i punteggi, permesso negato!");
         }
+        final Session adminSession = cmisService.createAdminSession();
+        callService.checkApplicationOfCall(adminSession, call, application);
         final Map<String, PropertyDefinition<?>> propertyDefinitions = cmisSession.getTypeDefinition("P:jconon_call:aspect_punteggi").getPropertyDefinitions();
 
         String result = "";
@@ -2033,7 +2035,7 @@ public class ApplicationService implements InitializingBean {
                     .map(s -> GregorianCalendar.from(LocalDate.parse(s).atStartOfDay(ZoneId.systemDefault())))
                     .orElse(null));
         }
-        cmisService.createAdminSession().getObject(applicationId).updateProperties(properties);
+        adminSession.getObject(applicationId).updateProperties(properties);
         return result;
     }
 
