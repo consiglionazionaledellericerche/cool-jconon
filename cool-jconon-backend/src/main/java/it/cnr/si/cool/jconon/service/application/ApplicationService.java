@@ -1969,6 +1969,24 @@ public class ApplicationService implements InitializingBean {
         }
         final Session adminSession = cmisService.createAdminSession();
         callService.checkApplicationOfCall(adminSession, call, application);
+        // a graduatoria bloccata restano modificabili solo note, protocolli ed esiti non ancora assegnati
+        if (callService.isGraduatoriaBloccata(adminSession, call, application) && (
+                isPunteggioCambiato(application, JCONONPropertyIds.APPLICATION_PUNTEGGIO_TITOLI, punteggio_titoli) ||
+                isPunteggioCambiato(application, JCONONPropertyIds.APPLICATION_PUNTEGGIO_SCRITTO, punteggio_scritto) ||
+                isPunteggioCambiato(application, JCONONPropertyIds.APPLICATION_PUNTEGGIO_SECONDO_SCRITTO, punteggio_secondo_scritto) ||
+                isPunteggioCambiato(application, JCONONPropertyIds.APPLICATION_PUNTEGGIO_COLLOQUIO, punteggio_colloquio) ||
+                isPunteggioCambiato(application, JCONONPropertyIds.APPLICATION_PUNTEGGIO_PROVA_PRATICA, punteggio_prova_pratica) ||
+                isPunteggioCambiato(application, JCONONPropertyIds.APPLICATION_PUNTEGGIO_6, punteggio_6) ||
+                isPunteggioCambiato(application, JCONONPropertyIds.APPLICATION_PUNTEGGIO_7, punteggio_7) ||
+                !Objects.equals(
+                        Optional.ofNullable(application.<Number>getPropertyValue(JCONONPropertyIds.APPLICATION_GRADUATORIA.value()))
+                                .map(Number::intValue).orElse(null),
+                        Optional.ofNullable(graduatoria).map(BigDecimal::intValue).orElse(null)) ||
+                Optional.ofNullable(application.<String>getPropertyValue(JCONONPropertyIds.APPLICATION_ESITO_CALL.value()))
+                        .filter(esito -> !esito.isEmpty() && !esito.equals(esitoCall)).isPresent())) {
+            LOGGER.warn("USER: {} try to change scores for application {} with locked ranking", userId, applicationId);
+            throw new ClientMessageException(CallService.GRADUATORIA_BLOCCATA);
+        }
         final Map<String, PropertyDefinition<?>> propertyDefinitions = cmisSession.getTypeDefinition("P:jconon_call:aspect_punteggi").getPropertyDefinitions();
 
         String result = "";
@@ -2037,6 +2055,11 @@ public class ApplicationService implements InitializingBean {
         }
         adminSession.getObject(applicationId).updateProperties(properties);
         return result;
+    }
+
+    private static boolean isPunteggioCambiato(Folder application, JCONONPropertyIds property, BigDecimal punteggio) {
+        final BigDecimal attuale = Utility.FORMATBigDecimal(application.getPropertyValue(property.value()));
+        return attuale == null || punteggio == null ? attuale != punteggio : attuale.compareTo(punteggio) != 0;
     }
 
     public void addContributorForProductAfterCommission(Folder call, Folder application, Session cmisSession, CMISUser user, Locale locale) {

@@ -146,7 +146,8 @@ import java.util.stream.StreamSupport;
 @Service
 public class CallService {
     public static final String FINAL_APPLICATION = "Domande definitive",
-            FINAL_SCHEDE = "Schede di valutazione";
+            FINAL_SCHEDE = "Schede di valutazione",
+            GRADUATORIA_BLOCCATA = "La graduatoria del bando è stata generata: punteggi, posizioni ed esiti già assegnati non sono modificabili!";
 
     public static final String JCONON_ESCLUSIONE_STATO = "jconon_esclusione:stato";
     public static final String JCONON_COMUNICAZIONE_STATO = "jconon_comunicazione:stato";
@@ -2986,6 +2987,16 @@ public class CallService {
         throw new ClientMessageException("Non è possibile aggiornare i punteggi, la domanda non appartiene al bando!");
     }
 
+    /** Graduatoria bloccata sul bando indicato o su quello, eventualmente figlio, in cui si trova la domanda. */
+    public boolean isGraduatoriaBloccata(Session adminSession, Folder call, Folder application) {
+        return isGraduatoriaBloccata(call) ||
+                isGraduatoriaBloccata(adminSession.getObject(application.<String>getPropertyValue(PropertyIds.PARENT_ID)));
+    }
+
+    private boolean isGraduatoriaBloccata(CmisObject call) {
+        return Boolean.TRUE.equals(call.getPropertyValue(JCONONPropertyIds.CALL_GRADUATORIA.value()));
+    }
+
     public String impostaPunteggio(Folder call, Map<String, PropertyDefinition<?>> propertyDefinitions,
                                    Map<String, Object> properties, BigDecimal punteggio,
                                    String propertyCallPunteggio, String propertyCallPunteggioMin, String propertyCallPunteggioLimite,
@@ -3060,6 +3071,9 @@ public class CallService {
                             .map(Folder.class::cast)
                             .orElseThrow(() -> new ClientMessageException("Domanda non trovata alla riga:" + row.getRowNum()));
                     checkApplicationOfCall(adminSession, callObject, domanda);
+                    if (isGraduatoriaBloccata(adminSession, callObject, domanda)) {
+                        throw new ClientMessageException(GRADUATORIA_BLOCCATA);
+                    }
                     final Map<String, PropertyDefinition<?>> propertyDefinitions = session.getTypeDefinition("P:jconon_call:aspect_punteggi").getPropertyDefinitions();
                     Map<String, Object> properties = new HashMap<String, Object>();
 
@@ -3458,12 +3472,16 @@ public class CallService {
         criteriaDomande.add(Restrictions.eq(JCONONPropertyIds.APPLICATION_STATO_DOMANDA.value(), ApplicationService.StatoDomanda.CONFERMATA.getValue()));
         criteriaDomande.add(Restrictions.isNull(JCONONPropertyIds.APPLICATION_ESCLUSIONE_RINUNCIA.value()));
         ItemIterable<QueryResult> domande = criteriaDomande.executeQuery(currentCMISSession, false, context);
+        final Session adminSession = cmisService.createAdminSession();
         Map<String, BigDecimal> result = new HashMap<String, BigDecimal>();
         for (QueryResult item : domande) {
             Folder domanda = (Folder) currentCMISSession.getObject(item.<String>getPropertyValueById(PropertyIds.OBJECT_ID));
             if (Optional.ofNullable(domanda.<Boolean>getPropertyValue(JCONONPropertyIds.APPLICATION_RITIRO.value()))
                     .orElse(Boolean.FALSE)) {
                 continue;
+            }
+            if (isGraduatoriaBloccata(adminSession, call, domanda)) {
+                throw new ClientMessageException(GRADUATORIA_BLOCCATA);
             }
             result.put(
                     domanda.getId(),

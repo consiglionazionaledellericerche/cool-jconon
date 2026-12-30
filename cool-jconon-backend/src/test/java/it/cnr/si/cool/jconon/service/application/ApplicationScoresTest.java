@@ -23,10 +23,14 @@ import it.cnr.cool.security.service.impl.alfresco.CMISUser;
 import it.cnr.cool.web.scripts.exception.ClientMessageException;
 import it.cnr.si.cool.jconon.service.call.CallService;
 import org.apache.chemistry.opencmis.client.api.Folder;
+import org.apache.chemistry.opencmis.client.api.ItemIterable;
 import org.apache.chemistry.opencmis.client.api.ObjectType;
 import org.apache.chemistry.opencmis.client.api.Property;
+import org.apache.chemistry.opencmis.client.api.QueryResult;
 import org.apache.chemistry.opencmis.client.api.Session;
+import org.apache.chemistry.opencmis.client.runtime.OperationContextImpl;
 import org.apache.chemistry.opencmis.commons.PropertyIds;
+import org.apache.chemistry.opencmis.commons.definitions.PropertyDefinition;
 import org.apache.poi.hssf.usermodel.HSSFSheet;
 import org.apache.poi.hssf.usermodel.HSSFWorkbook;
 import org.json.JSONArray;
@@ -37,11 +41,15 @@ import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import java.io.ByteArrayOutputStream;
+import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Locale;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.*;
@@ -61,6 +69,7 @@ public class ApplicationScoresTest {
     private Folder domandaAltro;
 
     @BeforeEach
+    @SuppressWarnings("unchecked")
     public void setUp() {
         folder("radice", null);
         folder("padre", "radice");
@@ -68,8 +77,11 @@ public class ApplicationScoresTest {
         folder("altro", "radice");
         domandaFiglio = folder("domandaFiglio", "figlio");
         domandaAltro = folder("domandaAltro", "altro");
+        when(domandaFiglio.getPropertyValue("jconon_application:esito_call")).thenReturn("V");
         final ObjectType type = mock(ObjectType.class);
-        when(type.getPropertyDefinitions()).thenReturn(Collections.emptyMap());
+        final PropertyDefinition<Object> definition = mock(PropertyDefinition.class);
+        when(definition.getDefaultValue()).thenReturn(Collections.singletonList("Titoli"));
+        when(type.getPropertyDefinitions()).thenReturn(Collections.singletonMap("jconon_call:punteggio_1", definition));
         when(session.getTypeDefinition(anyString())).thenReturn(type);
 
         final CMISService cmisService = mock(CMISService.class);
@@ -118,6 +130,83 @@ public class ApplicationScoresTest {
     public void importAcceptsApplicationsOfTheCall() throws Exception {
         importScores("domandaFiglio");
         verify(domandaFiglio).updateProperties(anyMap());
+    }
+
+    @Test
+    public void lockedRankingRefusesScoresPositionAndAssignedOutcome() {
+        lock("figlio");
+        assertLocked(row().put("jconon_application:punteggio_titoli", "9"));
+        assertLocked(row().put("jconon_application:punteggio_titoli", ""));
+        assertLocked(row().put("jconon_application:graduatoria", "1"));
+        assertLocked(row().put("jconon_application:esito_call", "I"));
+        verify(domandaFiglio, never()).updateProperties(anyMap());
+    }
+
+    @Test
+    public void lockedRankingAcceptsNotesAndMissingOutcome() {
+        when(domandaFiglio.getPropertyValue("jconon_application:esito_call")).thenReturn(null);
+        lock("figlio");
+        assertEquals(1, saveRow("figlio", row().put("jconon_application:punteggio_note", "nota")));
+        verify(domandaFiglio).updateProperties(anyMap());
+    }
+
+    @Test
+    public void lockOfTheChildCallHoldsFromTheParent() {
+        lock("figlio");
+        assertEquals(CallService.GRADUATORIA_BLOCCATA, assertThrows(ClientMessageException.class,
+                () -> saveRow("padre", row().put("jconon_application:graduatoria", "1"))).getMessage());
+    }
+
+    @Test
+    public void lockedRankingRefusesTheImport() {
+        lock("figlio");
+        assertEquals(CallService.GRADUATORIA_BLOCCATA, assertThrows(ClientMessageException.class,
+                () -> importScores("domandaFiglio")).getMessage());
+        verify(domandaFiglio, never()).updateProperties(anyMap());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    public void lockedRankingIsNotCalculatedAgain() {
+        lock("figlio");
+        final QueryResult item = mock(QueryResult.class);
+        when(item.getPropertyValueById(PropertyIds.OBJECT_ID)).thenReturn("domandaFiglio");
+        final ItemIterable<QueryResult> items = mock(ItemIterable.class);
+        when(items.iterator()).thenAnswer(invocation -> Collections.singletonList(item).iterator());
+        when(session.getDefaultContext()).thenReturn(new OperationContextImpl());
+        when(session.query(anyString(), anyBoolean(), any())).thenReturn(items);
+        assertEquals(CallService.GRADUATORIA_BLOCCATA, assertThrows(ClientMessageException.class,
+                () -> callService.graduatoria(session, "padre", Locale.ITALIAN, "", user("padre"))).getMessage());
+        verify(domandaFiglio, never()).updateProperties(anyMap());
+    }
+
+    private void assertLocked(JSONObject row) {
+        assertEquals(CallService.GRADUATORIA_BLOCCATA,
+                assertThrows(ClientMessageException.class, () -> saveRow("figlio", row)).getMessage());
+    }
+
+    /** Blocca la graduatoria con la domanda già valutata. */
+    private void lock(String call) {
+        final Folder folder = (Folder) session.getObject(call);
+        when(folder.getPropertyValue("jconon_call:graduatoria")).thenReturn(Boolean.TRUE);
+        when(folder.getPropertyValue("jconon_call:punteggio_1")).thenReturn("Titoli");
+        when(folder.getPropertyValue("jconon_call:punteggio_1_min")).thenReturn("1");
+        when(folder.getPropertyValue("jconon_call:punteggio_1_limite")).thenReturn("10");
+        when(domandaFiglio.getPropertyValue("jconon_application:punteggio_titoli")).thenReturn("7,5");
+        when(domandaFiglio.getPropertyValue("jconon_application:graduatoria")).thenReturn(BigInteger.valueOf(2));
+    }
+
+    /** Riga con i valori già presenti sulla domanda. */
+    private static JSONObject row() {
+        return new JSONObject()
+                .put(PropertyIds.OBJECT_ID, "domandaFiglio")
+                .put("jconon_application:punteggio_titoli", "7,5")
+                .put("jconon_application:graduatoria", "2")
+                .put("jconon_application:esito_call", "V");
+    }
+
+    private int saveRow(String callId, JSONObject row) {
+        return service.punteggi(session, callId, callId, new JSONArray().put(row));
     }
 
     private int save(String managerOf, String callId, String applicationId) {
