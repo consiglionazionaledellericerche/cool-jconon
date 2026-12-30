@@ -950,6 +950,7 @@ public class ApplicationService implements InitializingBean {
         } catch (CoolUserFactoryException e) {
             throw new ClientMessageException("User not found", e);
         }
+        checkApplicationOwner(newApplication, currentUser);
         if (!currentUser.isAdmin() && isDomandaInviata(newApplication, applicationUser))
             throw new ClientMessageException(
                     "message.error.domanda.inviata.accesso");
@@ -1348,6 +1349,122 @@ public class ApplicationService implements InitializingBean {
 
     }
 
+    /**
+     * Proprietà della domanda che spettano all'ufficio, alla commissione o al sistema: il candidato non le scrive mai,
+     * nemmeno con la domanda in bozza. I frontend rimandano indietro tutta la domanda, quindi vengono ignorate.
+     */
+    private static final Set<String> RESERVED_PROPERTIES = Collections.unmodifiableSet(new HashSet<>(Arrays.asList(
+            JCONONPropertyIds.APPLICATION_USER.value(),
+            JCONONPropertyIds.APPLICATION_STATO_DOMANDA.value(),
+            JCONONPropertyIds.APPLICATION_DATA_DOMANDA.value(),
+            JCONONPropertyIds.APPLICATION_ESCLUSIONE_RINUNCIA.value(),
+            JCONONPropertyIds.APPLICATION_RITIRO.value(),
+            JCONONPropertyIds.APPLICATION_DUMMY.value(),
+            JCONONPropertyIds.APPLICATION_FL_SELECTED_PRODUCT_FINISHED.value(),
+            JCONONPropertyIds.APPLICATION_ESITO_CALL.value(),
+            JCONONPropertyIds.APPLICATION_GRADUATORIA.value(),
+            JCONONPropertyIds.APPLICATION_TOTALE_PUNTEGGIO.value(),
+            JCONONPropertyIds.APPLICATION_PUNTEGGIO_NOTE.value(),
+            JCONONPropertyIds.APPLICATION_PUNTEGGIO_TITOLI.value(),
+            JCONONPropertyIds.APPLICATION_PUNTEGGIO_SCRITTO.value(),
+            JCONONPropertyIds.APPLICATION_PUNTEGGIO_SECONDO_SCRITTO.value(),
+            JCONONPropertyIds.APPLICATION_PUNTEGGIO_COLLOQUIO.value(),
+            JCONONPropertyIds.APPLICATION_PUNTEGGIO_PROVA_PRATICA.value(),
+            JCONONPropertyIds.APPLICATION_PUNTEGGIO_6.value(),
+            JCONONPropertyIds.APPLICATION_PUNTEGGIO_7.value(),
+            JCONONPropertyIds.APPLICATION_PROT_NUMERO_GRADUATORIA.value(),
+            JCONONPropertyIds.APPLICATION_PROT_DATA_GRADUATORIA.value(),
+            JCONONPropertyIds.APPLICATION_PROT_NUMERO_IDONEO.value(),
+            JCONONPropertyIds.APPLICATION_PROT_DATA_IDONEO.value(),
+            "jconon_application:fl_punteggio_titoli",
+            "jconon_application:fl_punteggio_scritto",
+            "jconon_application:fl_punteggio_secondo_scritto",
+            "jconon_application:fl_punteggio_colloquio",
+            "jconon_application:fl_punteggio_prova_pratica",
+            "jconon_application:fl_punteggio_6",
+            "jconon_application:fl_punteggio_7",
+            "jconon_application:numero_avviso_pagopa",
+            "jconon_application:numero_protocollo_pagopa",
+            "jconon_application:ccp_pagopa",
+            "jconon_application:riferimento_avviso_pagopa"
+    )));
+    /** Protocollo e proprietà di sistema: con cm:owner il candidato diventerebbe proprietario della domanda. */
+    private static final List<String> RESERVED_PREFIXES = Arrays.asList("jconon_protocollo:", "cm:", "sys:");
+    /** Modelli di Selezioni online e degli enti (jconon_agid, jconon_lincei...): esclusi quelli di Alfresco, come cm:ownable. */
+    private static final String APPLICATION_ASPECT_PREFIX = "P:jconon_";
+    /** Aspect della domanda che il candidato non può aggiungere. */
+    private static final List<String> RESERVED_ASPECTS = Arrays.asList(
+            JCONONPolicyType.JCONON_APPLICATION_PUNTEGGI.value(),
+            PAGOPAObjectType.JCONON_APPLICATION_PAGOPA.value()
+    );
+    /** Aspect previsti dal bando per la domanda. */
+    private static final List<String> CALL_ASPECTS = Arrays.asList(
+            JCONONPropertyIds.CALL_ELENCO_ASPECTS.value(),
+            JCONONPropertyIds.CALL_ELENCO_ASPECTS_SEZIONE_CNR.value(),
+            JCONONPropertyIds.CALL_ELENCO_ASPECTS_ULTERIORI_DATI.value(),
+            JCONONPropertyIds.CALL_ELENCO_ASPECTS_SEZIONE_4.value(),
+            JCONONPropertyIds.CALL_ELENCO_ASPECTS_SEZIONE_5.value()
+    );
+
+    /**
+     * La domanda la modifica o la invia solo il candidato che ne è titolare, o un amministratore: poterla leggere
+     * (commissione, RdP) non basta, perché la scrittura avviene con la sessione dell'amministratore.
+     */
+    private void checkApplicationOwner(Folder application, CMISUser user) {
+        final String owner = application.getPropertyValue(JCONONPropertyIds.APPLICATION_USER.value());
+        if (!user.isAdmin() && !user.getId().equalsIgnoreCase(owner)) {
+            LOGGER.warn("USER: {} try to modify application {} of {}", user.getId(), application.getId(), owner);
+            throw new ClientMessageException("message.error.caller.user");
+        }
+    }
+
+    private static boolean isReservedAspect(Object aspect) {
+        final String name = String.valueOf(aspect);
+        return RESERVED_ASPECTS.contains(name) || RESERVED_PREFIXES.stream().anyMatch(prefix -> name.startsWith("P:" + prefix));
+    }
+
+    /** Toglie dai dati inviati dal candidato le proprietà e gli aspect riservati. */
+    private void removeReserved(Folder call, Folder application, Map<String, Object> properties, String userId) {
+        properties.keySet().removeIf(key -> {
+            final boolean reserved = RESERVED_PROPERTIES.contains(key) || RESERVED_PREFIXES.stream().anyMatch(key::startsWith);
+            if (reserved && properties.get(key) != null && application.getPropertyValue(key) == null) {
+                LOGGER.warn("USER: {} try to set reserved property {} on application {}", userId, key, application.getId());
+            }
+            return reserved;
+        });
+        Optional.ofNullable(properties.get(PropertyIds.SECONDARY_OBJECT_TYPE_IDS))
+                .filter(List.class::isInstance)
+                .map(aspects -> (List<?>) aspects)
+                .ifPresent(aspects -> {
+                    final Set<Object> allowed = new HashSet<>();
+                    CALL_ASPECTS.forEach(property -> Optional.ofNullable(call.<List<Object>>getPropertyValue(property))
+                            .ifPresent(allowed::addAll));
+                    allowed.removeIf(ApplicationService::isReservedAspect);
+                    Optional.ofNullable(application.<List<String>>getPropertyValue(PropertyIds.SECONDARY_OBJECT_TYPE_IDS))
+                            .ifPresent(allowed::addAll);
+                    properties.put(PropertyIds.SECONDARY_OBJECT_TYPE_IDS, aspects.stream()
+                            .filter(aspect -> allowed.contains(aspect) ||
+                                    (String.valueOf(aspect).startsWith(APPLICATION_ASPECT_PREFIX) && !isReservedAspect(aspect)))
+                            .collect(Collectors.toList()));
+                });
+    }
+
+    /**
+     * Esclusione, riammissione, ritiro e rinuncia: amministratori, gruppo CONCORSI, RdP del bando e gestori
+     * della tipologia di bando (borse di studio, tempi determinati PNRR).
+     */
+    public boolean canManageApplication(CMISUser user, Folder application) {
+        final Folder call = application.getFolderParent();
+        if (user.isAdmin() || callService.isMemberOfConcorsiGroup(user) || callService.isMemberOfRDPGroup(user, call)) {
+            return true;
+        }
+        final String type = call.getType().getId();
+        return (JCONONFolderType.JCONON_CALL_BSTD.value().equalsIgnoreCase(type) &&
+                callService.isMemberOfJcononGroup(user, JcononGroups.GESTORI_BORSE_DI_STUDIO)) ||
+                (JCONONFolderType.JCONON_CALL_TDET_PNRR.value().equalsIgnoreCase(type) &&
+                        callService.isMemberOfJcononGroup(user, JcononGroups.GESTORI_TDET_PNRR));
+    }
+
     protected boolean isDomandaInviata(Folder application, CMISUser loginUser) {
         return application.getPropertyValue(JCONONPropertyIds.APPLICATION_STATO_DOMANDA.value()).equals(StatoDomanda.CONFERMATA.getValue()) &&
                 application.getPropertyValue(JCONONPropertyIds.APPLICATION_DATA_DOMANDA.value()) != null && !loginUser.isAdmin();
@@ -1357,10 +1474,30 @@ public class ApplicationService implements InitializingBean {
                        String contextURL, Locale locale,
                        String userId, Map<String, Object> properties,
                        Map<String, Object> aspectProperties) {
-        Folder application = (Folder) currentCMISSession.getObject((String) properties.get(PropertyIds.OBJECT_ID));
+        // ricaricata dall'archivio: lo stato in sessione può essere precedente all'invio
+        Folder application = loadApplicationById(currentCMISSession, (String) properties.get(PropertyIds.OBJECT_ID));
+        if (!JCONONFolderType.JCONON_APPLICATION.value().equals(application.getType().getId())) {
+            throw new ClientMessageException("message.error.domanda.assente");
+        }
+        final CMISUser currentUser;
+        try {
+            currentUser = userService.loadUserForConfirm(userId);
+        } catch (CoolUserFactoryException e) {
+            throw new ClientMessageException("User not found", e);
+        }
+        checkApplicationOwner(application, currentUser);
+        if (!currentUser.isAdmin() && StatoDomanda.CONFERMATA.getValue().equals(
+                application.getPropertyValue(JCONONPropertyIds.APPLICATION_STATO_DOMANDA.value()))) {
+            throw new ClientMessageException("message.error.domanda.inviata.accesso");
+        }
+        final Folder call = loadCallById(currentCMISSession, application.getParentId());
+        properties.putAll(aspectProperties);
+        if (!currentUser.isAdmin()) {
+            removeReserved(call, application, properties, userId);
+        }
         try {
             validateAllegatiLinked(
-                    loadCallById(currentCMISSession, application.getParentId()),
+                    call,
                     application,
                     cmisService.createAdminSession(),
                     locale
@@ -1374,7 +1511,6 @@ public class ApplicationService implements InitializingBean {
                 application.getPropertyValue(JCONONPropertyIds.APPLICATION_STATO_DOMANDA.value()).equals(StatoDomanda.INIZIALE.getValue())) {
             properties.put(JCONONPropertyIds.APPLICATION_STATO_DOMANDA.value(), StatoDomanda.PROVVISORIA.getValue());
         }
-        properties.putAll(aspectProperties);
         properties.put(PropertyIds.OBJECT_TYPE_ID, JCONONFolderType.JCONON_APPLICATION.value());
         try {
             if (application.<List<String>>getPropertyValue(PropertyIds.SECONDARY_OBJECT_TYPE_IDS).contains(PAGOPAObjectType.JCONON_APPLICATION_PAGOPA.value())) {

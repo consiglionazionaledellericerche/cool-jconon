@@ -17,11 +17,13 @@
 package it.cnr.si.cool.jconon.rest;
 
 import it.cnr.cool.cmis.service.CMISService;
+import it.cnr.cool.exception.CoolException;
 import it.cnr.cool.rest.Content;
 import it.cnr.cool.rest.Page;
 import it.cnr.cool.security.service.impl.alfresco.CMISUser;
 import it.cnr.cool.service.I18nService;
 import it.cnr.cool.web.scripts.exception.ClientMessageException;
+import it.cnr.si.cool.jconon.cmis.model.JCONONFolderType;
 import it.cnr.si.cool.jconon.service.application.ApplicationService;
 import it.cnr.si.cool.jconon.service.call.CallService;
 import it.cnr.si.cool.jconon.util.StatoComunicazione;
@@ -63,6 +65,20 @@ public class Application {
 	private CallService callService;
 	@Autowired
 	private Content content;
+	/** Il ruolo si controlla qui: il servizio scrive con la sessione dell'amministratore. */
+	private void checkManager(HttpServletRequest req, String nodeRef) {
+		final CMISUser user = cmisService.getCMISUserFromSession(req);
+		if (user == null || user.isGuest()) {
+			throw new CoolException("User cannot access the resource.", Status.UNAUTHORIZED.getStatusCode());
+		}
+		final Folder application = applicationService.loadApplicationById(cmisService.getCurrentCMISSession(req), nodeRef);
+		if (!JCONONFolderType.JCONON_APPLICATION.value().equals(application.getType().getId()) ||
+				!applicationService.canManageApplication(user, application)) {
+			LOGGER.warn("USER: {} try to manage application {}", user.getId(), nodeRef);
+			throw new CoolException("User cannot access the resource.", Status.FORBIDDEN.getStatusCode());
+		}
+	}
+
 	/**
 	 * Esclusione
 	 * @param req
@@ -76,6 +92,7 @@ public class Application {
 			@FormParam("nodeRef") String nodeRef, @FormParam("nodeRefDocumento") String nodeRefDocumento) throws IOException{
 		LOGGER.debug("Reject application:" + nodeRef);
 
+		checkManager(req, nodeRef);
 		applicationService.reject(cmisService.getCurrentCMISSession(req),
 				nodeRef, nodeRefDocumento);
 		Map<String, Object> model = new HashMap<String, Object>();
@@ -95,6 +112,7 @@ public class Application {
 			@FormParam("nodeRef") String nodeRef) throws IOException{
 		LOGGER.debug("Reject application:" + nodeRef);
 
+		checkManager(req, nodeRef);
 		applicationService.waiver(cmisService.getCurrentCMISSession(req),
 				nodeRef);
 		Map<String, Object> model = new HashMap<String, Object>();
@@ -114,6 +132,7 @@ public class Application {
 									  @FormParam("nodeRef") String nodeRef) throws IOException{
 		LOGGER.debug("Retirement application:" + nodeRef);
 
+		checkManager(req, nodeRef);
 		applicationService.retirement(cmisService.getCurrentCMISSession(req),
 				nodeRef);
 		Map<String, Object> model = new HashMap<String, Object>();
@@ -133,6 +152,7 @@ public class Application {
 			@FormParam("nodeRef") String nodeRef) throws IOException{
 		LOGGER.debug("Reject application:" + nodeRef);
 
+		checkManager(req, nodeRef);
 		applicationService.readmission(cmisService.getCurrentCMISSession(req),
 				nodeRef);
 		Map<String, Object> model = new HashMap<String, Object>();
