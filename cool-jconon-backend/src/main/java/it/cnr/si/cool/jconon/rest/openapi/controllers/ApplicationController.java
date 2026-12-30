@@ -97,18 +97,23 @@ public class ApplicationController {
                 .populateMetadataType(session, prop, req);
         final Map<String, Object> aspectFromRequest =
                 nodeMetadataService.populateMetadataAspectFromRequest(session, prop, req);
-        return ResponseEntity.ok(
-                CMISUtil.convertToProperties(
-                        applicationService.save(
-                                session,
-                                frontendUrlResolver.resolve(req),
-                                req.getLocale(),
-                                cmisService.getCMISUserFromSession(req).getId(),
-                                properties,
-                                aspectFromRequest
-                        )
-                )
-        );
+        try {
+            return ResponseEntity.ok(
+                    CMISUtil.convertToProperties(
+                            applicationService.save(
+                                    session,
+                                    frontendUrlResolver.resolve(req),
+                                    req.getLocale(),
+                                    cmisService.getCMISUserFromSession(req).getId(),
+                                    properties,
+                                    aspectFromRequest
+                            )
+                    )
+            );
+        } catch (ClientMessageException _ex) {
+            LOGGER.warn("Save application error: {}", _ex.getMessage());
+            return ResponseEntity.badRequest().body(Collections.singletonMap("error", _ex.getMessage()));
+        }
     }
 
     @PostMapping("/send")

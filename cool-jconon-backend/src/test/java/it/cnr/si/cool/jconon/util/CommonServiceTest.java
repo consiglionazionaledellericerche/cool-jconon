@@ -103,7 +103,7 @@ public class CommonServiceTest {
     public String loadApplication(String callId, String applicationId, String userName, String password) throws LoginException {
         MockHttpServletRequest request = new MockHttpServletRequest();
         request.addHeader(CMISService.AUTHENTICATION_HEADER, cmisAuthenticatorFactory.getTicket(userName, password));
-        final Response response = manageApplication.loadApplication(request, callId, applicationId, userName, false);
+        final Response response = manageApplication.loadApplication(request, callId, applicationId, false);
         return getValueFromResponse(response, PropertyIds.OBJECT_ID);
     }
 
@@ -245,7 +245,7 @@ public class CommonServiceTest {
     public void createApplicationNotAuthorized(String callId, String userName, String password) throws LoginException {
         MockHttpServletRequest request = new MockHttpServletRequest();
         request.addHeader(CMISService.AUTHENTICATION_HEADER, cmisAuthenticatorFactory.getTicket(userName, password));
-        Response response = manageApplication.loadApplication(request, callId, null, userName, false);
+        Response response = manageApplication.loadApplication(request, callId, null, false);
         assertEquals(Response.Status.INTERNAL_SERVER_ERROR.getStatusCode(), response.getStatus());
         assertEquals(
                 "Utente non autorizzato a sottomettere la candidatura!",
@@ -255,7 +255,8 @@ public class CommonServiceTest {
 
     public String createApplication(String callId, String userName, String password) throws LoginException {
         MockHttpServletRequest request = new MockHttpServletRequest();
-        Response response = manageApplication.loadApplication(request, callId, null, userName, false);
+        request.addHeader(CMISService.AUTHENTICATION_HEADER, cmisAuthenticatorFactory.getTicket(userName, password));
+        Response response = manageApplication.loadApplication(request, callId, null, false);
         assertEquals(Response.Status.OK.getStatusCode(), response.getStatus());
         String applicationId = getValueFromResponse(response, PropertyIds.OBJECT_ID);
         assertNotNull(applicationId);
@@ -269,7 +270,7 @@ public class CommonServiceTest {
     public void saveApplication(String callId, String applicationId, String userName, String password) throws LoginException {
         MockHttpServletRequest request = new MockHttpServletRequest();
         request.addHeader(CMISService.AUTHENTICATION_HEADER, cmisAuthenticatorFactory.getTicket(userName, password));
-        Response response = manageApplication.loadApplication(request, callId, applicationId, userName, false);
+        Response response = manageApplication.loadApplication(request, callId, applicationId, false);
         assertEquals(
                 ApplicationService.StatoDomanda.INIZIALE.getValue(),
                 getValueFromResponse(response, JCONONPropertyIds.APPLICATION_STATO_DOMANDA.value())
@@ -295,7 +296,7 @@ public class CommonServiceTest {
                 .map(Folder.class::cast)
                 .orElseThrow(() -> new RuntimeException("Application not found!"));
 
-        Response response = manageApplication.loadApplication(request, callId, applicationId, userName, false);
+        Response response = manageApplication.loadApplication(request, callId, applicationId, false);
         assertEquals(
                 ApplicationService.StatoDomanda.PROVVISORIA.getValue(),
                 getValueFromResponse(response, JCONONPropertyIds.APPLICATION_STATO_DOMANDA.value())

@@ -528,6 +528,20 @@ public class CacheRepository {
 		cacheManager.getCache("labels-uri").clear();
 	}
 
+	/**
+	 * All'avvio svuota la cache dei testi: è condivisa tra i nodi (Hazelcast) e sopravvive al rilascio di una nuova
+	 * versione, che troverebbe così i testi della versione precedente (chiavi nuove assenti, es. nei modelli delle mail).
+	 */
+	@org.springframework.context.event.EventListener(org.springframework.boot.context.event.ApplicationReadyEvent.class)
+	public void resetCacheLabelsOnStartup() {
+		try {
+			resetCacheLabels();
+			LOGGER.info("Cache dei testi (labels, labels-uri) svuotata all'avvio");
+		} catch (RuntimeException e) {
+			LOGGER.warn("Impossibile svuotare la cache dei testi all'avvio", e);
+		}
+	}
+
 	@CacheEvict(value = "managers-calls", key = "#userId")
 	public void evictManagersCalls(String userId) {
 		LOGGER.info("Evict cache managers calls for user: {}", userId);

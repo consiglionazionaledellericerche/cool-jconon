@@ -257,15 +257,16 @@ public class ManageApplication {
         }
     }
 
+    /** L'utente è sempre quello della sessione: lo userId che i frontend inviano nella richiesta non viene letto. */
     @GET
     @Path("main")
     public Response loadApplication(@Context HttpServletRequest request,
                                     @QueryParam("callId") String callId, @QueryParam("applicationId") String applicationId,
-                                    @QueryParam("userId") String userId, @QueryParam("preview") boolean preview) {
+                                    @QueryParam("preview") boolean preview) {
         try {
             return Response.ok(CMISUtil.convertToProperties(
                     applicationService.load(cmisService.getCurrentCMISSession(request),
-                            callId, applicationId, userId, preview, Utility.getContextURL(request), request.getLocale())
+                            callId, applicationId, getUserId(request), preview, Utility.getContextURL(request), request.getLocale())
             )).build();
         } catch (ClientMessageException e) {
             LOGGER.warn("load application {} {} error: {}", applicationId, callId, e.getMessage());
