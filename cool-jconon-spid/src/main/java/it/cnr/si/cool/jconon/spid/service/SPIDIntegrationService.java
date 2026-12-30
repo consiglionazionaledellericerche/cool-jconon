@@ -27,6 +27,7 @@ import it.cnr.cool.service.PageModel;
 import it.cnr.cool.service.PageService;
 import it.cnr.si.cool.jconon.spid.config.AuthenticationException;
 import it.cnr.si.cool.jconon.spid.config.IdpConfiguration;
+import it.cnr.si.cool.jconon.spid.model.Aggregator;
 import it.cnr.si.cool.jconon.spid.model.IdpEntry;
 import it.cnr.si.cool.jconon.spid.model.SPIDRequest;
 import it.cnr.si.cool.jconon.spid.repository.SPIDRepository;
@@ -61,6 +62,7 @@ import org.opensaml.xml.security.BasicSecurityConfiguration;
 import org.opensaml.xml.security.SecurityException;
 import org.opensaml.xml.security.SecurityHelper;
 import org.opensaml.xml.security.credential.Credential;
+import org.opensaml.xml.security.credential.UsageType;
 import org.opensaml.xml.security.keyinfo.KeyInfoHelper;
 import org.opensaml.xml.security.x509.BasicX509Credential;
 import org.opensaml.xml.security.x509.X509Credential;
@@ -133,7 +135,14 @@ public class SPIDIntegrationService implements InitializingBean {
     @Inject
     private Environment env;
 
-    private List<Credential> credentials;
+    /** Profili in cui spid.errorOnValidateSignature=false è ammesso (sviluppo e test). */
+    private static final List<String> DEVELOPMENT_PROFILES = Arrays.asList("dev", "test");
+
+    /**
+     * Certificati di firma per entityId del gestore, solo per i gestori del profilo attivo: la firma di una risposta
+     * si verifica soltanto con i certificati del gestore a cui è stata fatta la richiesta.
+     */
+    private Map<String, List<Credential>> credentials = Collections.emptyMap();
 
     public static <K, V> Map<K, V> shuffleMap(Map<K, V> map) {
         List<K> keyList = new ArrayList<K>(map.keySet());
@@ -146,7 +155,12 @@ public class SPIDIntegrationService implements InitializingBean {
     }
 
     public Map<String, IdpEntry> getListIdp() {
-        return shuffleMap(idpConfiguration
+        return shuffleMap(getActiveIdp());
+    }
+
+    /** Gestori utilizzabili: solo quelli del profilo attivo (in produzione i gestori di prova sono esclusi). */
+    private Map<String, IdpEntry> getActiveIdp() {
+        return idpConfiguration
                 .getSpidProperties()
                 .getIdp()
                 .entrySet()
@@ -155,7 +169,17 @@ public class SPIDIntegrationService implements InitializingBean {
                         Arrays.asList(env.getActiveProfiles())
                                 .contains(stringIdpEntryEntry.getValue().getProfile())
                 )
-                .collect(Collectors.toMap(o -> o.getKey(), o -> o.getValue())));
+                .collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue));
+    }
+
+    /** Gestore con la chiave indicata, se è tra quelli del profilo attivo. */
+    public Optional<IdpEntry> findIdp(String key) {
+        return Optional.ofNullable(key).map(getActiveIdp()::get);
+    }
+
+    /** Accesso SPID attivo (spid.enable): se spento gli endpoint non rispondono. */
+    public boolean isEnabled() {
+        return Boolean.TRUE.equals(idpConfiguration.getSpidProperties().getEnable());
     }
 
     @Override
@@ -179,39 +203,51 @@ public class SPIDIntegrationService implements InitializingBean {
                         .collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue));
             }
         });
-        credentials = idpConfiguration.getSpidProperties()
-                .getIdp()
-                .values()
-                .stream()
-                .map(idpEntry -> {
-                    List<X509Certificate> certificate = new ArrayList<X509Certificate>();
-                    try {
-                        final Resource resource = appContext.getResource(idpEntry.getFile());
-                        IDPSSODescriptor idp = getIDPSSODescriptor(idpEntry.getEntityId(), resource);
-                        for (KeyDescriptor keyDescriptor : idp.getKeyDescriptors()) {
-                            KeyInfo keyInfo = keyDescriptor.getKeyInfo();
-                            certificate.addAll(Optional.ofNullable(keyInfo)
-                                    .map(KeyInfo::getX509Datas)
-                                    .orElse(Collections.emptyList())
-                                    .stream()
-                                    .map(X509Data::getX509Certificates)
-                                    .flatMap(List::stream)
-                                    .collect(Collectors.toList()));
-                        }
-                    } catch (MetadataProviderException e) {
-                        LOGGER.error("Cannot find IdP Metadata {}", idpEntry.getFile(), e);
-                    }
-                    return certificate;
-                })
-                .map(x509Certificate -> {
-                    try {
-                        return getCredentials(x509Certificate);
-                    } catch (CertificateException e) {
-                        LOGGER.error("CertificateException IdP Metadata {}", e);
-                        return null;
-                    }
-                })
-                .collect(ArrayList::new, List::addAll, List::addAll);
+        credentials = loadCredentials();
+        if (isEnabled()) {
+            Optional.ofNullable(idpConfiguration.getSpidProperties().getAggregator())
+                    .map(Aggregator::getIssuer)
+                    .filter(issuer -> !issuer.isEmpty())
+                    .filter(issuer -> credentials.getOrDefault(issuer, Collections.emptyList()).isEmpty())
+                    .ifPresent(issuer -> LOGGER.error("SPID: nessun certificato per l'aggregatore {}: le sue risposte " +
+                            "saranno rifiutate. Aggiungere in spid.idp una voce con questo entityId, il file dei " +
+                            "metadati e un profilo attivo", issuer));
+        }
+        if (!Boolean.TRUE.equals(idpConfiguration.getSpidProperties().getErrorOnValidateSignature()) && isSignatureRequired()) {
+            LOGGER.error("SPID: spid.errorOnValidateSignature=false ignorato, la firma delle risposte è obbligatoria");
+        }
+    }
+
+    private Map<String, List<Credential>> loadCredentials() {
+        final Map<String, List<Credential>> result = new HashMap<>();
+        for (IdpEntry idpEntry : getActiveIdp().values()) {
+            try {
+                final IDPSSODescriptor idp = getIDPSSODescriptor(
+                        idpEntry.getEntityId(), appContext.getResource(idpEntry.getFile()));
+                final List<X509Certificate> certificates = idp.getKeyDescriptors()
+                        .stream()
+                        // le chiavi di sola cifratura non valgono per la firma
+                        .filter(keyDescriptor -> keyDescriptor.getUse() != UsageType.ENCRYPTION)
+                        .map(KeyDescriptor::getKeyInfo)
+                        .filter(Objects::nonNull)
+                        .map(KeyInfo::getX509Datas)
+                        .flatMap(List::stream)
+                        .map(X509Data::getX509Certificates)
+                        .flatMap(List::stream)
+                        .collect(Collectors.toList());
+                result.computeIfAbsent(idpEntry.getEntityId(), entityId -> new ArrayList<>())
+                        .addAll(getCredentials(certificates));
+            } catch (MetadataProviderException | CertificateException e) {
+                LOGGER.error("Cannot load IdP Metadata {}", idpEntry.getFile(), e);
+            }
+        }
+        return result;
+    }
+
+    /** La firma è sempre obbligatoria, tranne in sviluppo e nei test con spid.errorOnValidateSignature=false. */
+    private boolean isSignatureRequired() {
+        return Boolean.TRUE.equals(idpConfiguration.getSpidProperties().getErrorOnValidateSignature()) ||
+                Arrays.stream(env.getActiveProfiles()).noneMatch(DEVELOPMENT_PROFILES::contains);
     }
 
 
@@ -432,7 +468,7 @@ public class SPIDIntegrationService implements InitializingBean {
                         LOGGER.error("getCredentials :: {}", certificateException.getMessage(), certificateException);
                         return null;
                     }
-                }).collect(Collectors.toList());
+                }).filter(Objects::nonNull).collect(Collectors.toList());
     }
 
     private X509Credential getCredential() {
@@ -577,7 +613,7 @@ public class SPIDIntegrationService implements InitializingBean {
 
         validateResponse(response, spidRequest);
         validateAssertion(response, spidRequest);
-        validateSignature(response);
+        validateSignature(response, spidRequest);
         // la richiesta vale una sola volta: la stessa risposta SAML non può essere ripresentata (replay)
         if (stringAuthnRequestMap.remove(any.get().getKey()) == null) {
             throw new SAMLException("InResponseTo already used");
@@ -613,9 +649,13 @@ public class SPIDIntegrationService implements InitializingBean {
         return builder.parse(new InputSource(new StringReader(xml)));
     }
 
-    private void validateSignature(Response response) throws SAMLException {
-        boolean validateResponseSignature = validateResponseSignature(response);
-        boolean validateAssertionSignature = validateAssertionSignature(response);
+    private void validateSignature(Response response, SPIDRequest spidRequest) throws SAMLException {
+        // solo i certificati del gestore a cui è stata fatta la richiesta: la firma di un altro gestore non vale
+        final List<Credential> idpCredentials =
+                credentials.getOrDefault(spidRequest.getIssuer(), Collections.emptyList());
+        boolean validateResponseSignature = validate(response.getSignature(), idpCredentials);
+        // We assume that there is only one assertion in the response
+        boolean validateAssertionSignature = validate(response.getAssertions().get(0).getSignature(), idpCredentials);
         if (!validateAssertionSignature) {
             LOGGER.error("SPID Validate Response Assertion Signature: {}, {}",
                     validateAssertionSignature,
@@ -625,7 +665,7 @@ public class SPIDIntegrationService implements InitializingBean {
                             .map(KeyInfo::toString)
                             .orElse("")
             );
-            if (idpConfiguration.getSpidProperties().getErrorOnValidateSignature()) {
+            if (isSignatureRequired()) {
                 throw new SAMLException("No signature is present or invalid in assertion");
             }
         }
@@ -638,24 +678,13 @@ public class SPIDIntegrationService implements InitializingBean {
                             .map(KeyInfo::toString)
                             .orElse(null)
             );
-            if (idpConfiguration.getSpidProperties().getErrorOnValidateSignature()) {
+            if (isSignatureRequired()) {
                 throw new SAMLException("No signature is present or invalid in response");
             }
         }
     }
 
-    private boolean validateResponseSignature(Response response) throws SAMLException {
-        Signature signature = response.getSignature();
-        return validate(signature);
-    }
-
-    private boolean validateAssertionSignature(Response response) throws SAMLException {
-        // We assume that there is only one assertion in the response
-        Assertion assertion = response.getAssertions().get(0);
-        return validate(assertion.getSignature());
-    }
-
-    private boolean validate(Signature signature) {
+    private boolean validate(Signature signature, List<Credential> idpCredentials) {
         if (signature == null) {
             return false;
         }
@@ -667,8 +696,8 @@ public class SPIDIntegrationService implements InitializingBean {
             LOGGER.warn("SPID signature profile not valid: {}", ex.getMessage());
             return false;
         }
-        // It's fine if any of the credentials match the signature
-        return credentials
+        // It's fine if any of the credentials of the IdP match the signature
+        return idpCredentials
                 .stream()
                 .anyMatch(
                         c -> {
